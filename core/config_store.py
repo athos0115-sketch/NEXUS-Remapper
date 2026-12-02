@@ -1,7 +1,7 @@
 """`config.json` 영구 저장소 및 매핑 규칙 관리 모듈.
 
-개발 환경(`__file__`)과 PyInstaller 단일 `.exe` 패키징 환경(`sys.frozen`) 모두에서
-실행 파일 기준 상대 경로의 `config.json`을 UTF-8로 안전하게 읽고 쓴다.
+`core.config_manager`가 결정한 사용자 데이터 경로(`%APPDATA%\\NEXUS_Remapper\\config.json`)에
+설정을 UTF-8로 안전하게 읽고 쓴다.
 """
 
 from __future__ import annotations
@@ -16,20 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from core.actions import ActionSpec, ActionType
+from core.config_manager import get_app_base_dir, get_config_path  # noqa: F401
 from core.context_watcher import DEFAULT_PROCESS_PROFILES
 from core.events import InputEvent, normalize_binding_event_type
-
-
-def get_app_base_dir() -> Path:
-    """실행 환경(`sys.frozen` 여부)에 따라 기준 디렉터리를 반환한다."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent.parent
-
-
-def get_config_path(filename: str = "config.json") -> Path:
-    """`config.json`의 절대 경로를 반환한다."""
-    return get_app_base_dir() / filename
 
 
 WINDOWS_RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"

@@ -130,6 +130,7 @@ class MainWindow(QMainWindow):
         self._process_poll_timer.setInterval(1500)
         self._process_poll_timer.timeout.connect(self._on_process_poll_tick)
         self._force_quit: bool = False
+        self._matrix_layer_user_pinned: bool = False
         self._language: str = str(self.config_store.settings.get("language", "ko"))
         self._app_icon: QIcon = load_app_icon()
         self._tray_icon: QSystemTrayIcon | None = None
@@ -434,6 +435,9 @@ class MainWindow(QMainWindow):
         self.mapping_panel.rule_deleted.connect(self._on_rule_deleted)
         self.mapping_panel.rules_cleared.connect(self._on_rules_cleared)
         self.mapping_panel.layer_selected.connect(self._on_layer_selected)
+        self.mapping_panel.device_filter_changed.connect(
+            self._on_matrix_device_filter_changed
+        )
         self.mapping_panel.listen_toggled.connect(self._on_listen_toggled)
         self.mapping_panel.export_matrix_requested.connect(self._on_export_matrix_dialog)
         self.mapping_panel.import_matrix_requested.connect(self._on_import_matrix_dialog)
@@ -519,7 +523,9 @@ class MainWindow(QMainWindow):
         self._update_engine_badge(
             self.engine_manager.mode, self.engine_manager.fallback_reason
         )
-        self.device_panel.refresh_devices(self.registry.get_all_devices())
+        all_devices = self.registry.get_all_devices()
+        self.device_panel.refresh_devices(all_devices)
+        self.mapping_panel.set_available_devices(all_devices)
         self._sync_layers_everywhere()
         self._refresh_topology_dropdown()
         self._refresh_preset_list()
@@ -704,6 +710,7 @@ class MainWindow(QMainWindow):
     @pyqtSlot(object)
     def _on_input_received(self, event: InputEvent) -> None:
         self.hardware_page.append_signal(event)
+        self.device_panel.flash_device(event.device_id)
         if self.registry.is_listening or event.is_release:
             return
 
@@ -730,18 +737,26 @@ class MainWindow(QMainWindow):
     def _on_listen_captured(self, device: DeviceInfo, event: InputEvent) -> None:
         if device.protected or event.is_release:
             return
+        self.device_panel.flash_device(device.device_id)
         if not device.is_registered:
             try:
                 self.registry.register_device(device.device_id)
             except PermissionError:
                 return
-            self.device_panel.refresh_devices(self.registry.get_all_devices())
+            all_devices = self.registry.get_all_devices()
+            self.device_panel.refresh_devices(all_devices)
+            self.mapping_panel.set_available_devices(all_devices)
 
+        target_layer = (
+            self.mapping_panel.current_layer
+            if self.page_stack.currentIndex() == 3
+            else self.executor.active_layer
+        )
         rule = self.mapping_panel.create_or_focus_from_event(
             event=event,
             device_name=device.display_name,
             profile="*",
-            layer=self.executor.active_layer,
+            layer=target_layer,
         )
         if rule is None:
             return
@@ -787,7 +802,9 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot(object)
     def _on_devices_changed(self, diff: DeviceScanDiff) -> None:
-        self.device_panel.refresh_devices(self.registry.get_all_devices())
+        all_devices = self.registry.get_all_devices()
+        self.device_panel.refresh_devices(all_devices)
+        self.mapping_panel.set_available_devices(all_devices)
         if diff.added or diff.removed:
             self.append_log(
                 f"[HOT-PLUG] +{len(diff.added)} / -{len(diff.removed)} (연결={diff.connected_count})",
@@ -827,21 +844,32 @@ class MainWindow(QMainWindow):
     @pyqtSlot()
     def _on_refresh_devices(self) -> None:
         diff = self.registry.refresh_devices()
-        self.device_panel.refresh_devices(self.registry.get_all_devices())
+        all_devices = self.registry.get_all_devices()
+        self.device_panel.refresh_devices(all_devices)
+        self.mapping_panel.set_available_devices(all_devices)
         self.append_log(f"[SCAN] 장치 재스캔 완료 (연결={diff.connected_count})")
 
     @pyqtSlot(str)
     def _on_device_selected(self, device_id: str) -> None:
         dev = self.registry.get_device(device_id) if device_id else None
+        all_devices = self.registry.get_all_devices()
+        self.mapping_panel.set_available_devices(all_devices)
         self.mapping_panel.set_device_filter(
             device_id, dev.display_name if dev else tr(self._language, "matrix_all_devices")
         )
+        self.device_panel.refresh_devices(all_devices)
+
+    @pyqtSlot(str)
+    def _on_matrix_device_filter_changed(self, device_id: str) -> None:
+        self.device_panel.set_selected_device(device_id)
         self.device_panel.refresh_devices(self.registry.get_all_devices())
 
     @pyqtSlot(str, str)
     def _on_device_alias_changed(self, device_id: str, alias: str) -> None:
         if self.registry.set_device_alias(device_id, alias):
-            self.device_panel.refresh_devices(self.registry.get_all_devices())
+            all_devices = self.registry.get_all_devices()
+            self.device_panel.refresh_devices(all_devices)
+            self.mapping_panel.set_available_devices(all_devices)
             self._save_all_config()
             self.append_log(
                 f"[ALIAS] {device_id} ➔ '{alias or '(기본 이름)'}'",
@@ -851,14 +879,21 @@ class MainWindow(QMainWindow):
     @pyqtSlot(str, bool)
     def _on_protection_toggled(self, device_id: str, protected: bool) -> None:
         try:
-            self.registry.set_protected(device_id, protected, force=True)
+            if protected:
+                self.registry.unregister_device(device_id)
+                self.registry.set_protected(device_id, True, force=True)
+            else:
+                self.registry.set_protected(device_id, False, force=True)
+                self.registry.register_device(device_id)
         except PermissionError as exc:
             QMessageBox.warning(self, "장치 보호 오류", str(exc))
             return
-        self.device_panel.refresh_devices(self.registry.get_all_devices())
+        all_devices = self.registry.get_all_devices()
+        self.device_panel.refresh_devices(all_devices)
+        self.mapping_panel.set_available_devices(all_devices)
         self._save_all_config()
         self.append_log(
-            f"[SAFEGUARD] {device_id} ➔ {'PROTECTED' if protected else 'AUXILIARY'}",
+            f"[SAFEGUARD] {device_id} ➔ {'PROTECTED (미사용)' if protected else 'ACTIVE (사용 중)'}",
             tone="orange" if protected else "gold",
         )
 
@@ -966,11 +1001,17 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot(str)
     def _on_layer_selected(self, layer: str) -> None:
-        if self.executor.active_layer != layer:
+        self._matrix_layer_user_pinned = True
+        if (
+            self._active_process_layer_override is None
+            and not self.config_store.settings.get("auto_switch_layer", True)
+            and self.executor.active_layer != layer
+        ):
             self.executor.shift_layer(layer, mode="set")
 
     def _on_executor_layer_changed(self, layer: str) -> None:
-        self.mapping_panel.set_active_layer(layer)
+        if not self._matrix_layer_user_pinned and self.page_stack.currentIndex() != 3:
+            self.mapping_panel.set_active_layer(layer)
         self.active_layer_lbl.setText(f"LAYER: {layer}")
         self._save_all_config()
         self._update_tray_status()
@@ -1250,7 +1291,9 @@ class MainWindow(QMainWindow):
         if imported_devices:
             self.registry.load_saved_devices(imported_devices)
             self.registry.refresh_devices()
-            self.device_panel.refresh_devices(self.registry.get_all_devices())
+            all_devices = self.registry.get_all_devices()
+            self.device_panel.refresh_devices(all_devices)
+            self.mapping_panel.set_available_devices(all_devices)
         self.mapping_panel.load_rules(self.config_store.mappings)
         self._save_all_config()
         self.append_log(

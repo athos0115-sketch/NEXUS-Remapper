@@ -700,9 +700,15 @@ class ActionExecutor:
         down_inputs = [self._make_key_input(vk, key_up=False) for vk in vks]
         up_inputs = [self._make_key_input(vk, key_up=True) for vk in reversed(vks)]
 
-        if hold_ms > 0 and not self.dry_run:
+        # Win 키(0x5B/0x5C) 조합은 0ms 단일 배치 시 Windows 11 셸 단축키가 누락될 수 있어 최소 홀드 간격을 보장한다.
+        effective_hold_ms = (
+            20
+            if (hold_ms <= 0 and any(vk in (0x5B, 0x5C) for vk in vks))
+            else hold_ms
+        )
+        if effective_hold_ms > 0 and not self.dry_run:
             self._send_inputs(down_inputs)
-            time.sleep(hold_ms / 1000.0)
+            time.sleep(effective_hold_ms / 1000.0)
             self._send_inputs(up_inputs)
         else:
             self._send_inputs(down_inputs + up_inputs)

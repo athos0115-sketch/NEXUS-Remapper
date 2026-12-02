@@ -28,6 +28,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
+import core.config_manager as config_manager_mod  # noqa: E402
 import core.config_store as config_store_mod  # noqa: E402
 from core.actions import (  # noqa: E402
     ACTION_REGISTRY,
@@ -51,21 +52,45 @@ from ui.widgets import DarkroomGlowCard, DarkroomSurfaceCard, EmberCoreDot, Togg
 
 
 def verify_config_roundtrip_and_frozen_path() -> None:
-    """`sys.frozen` 경로 계산 및 `config.json` 한글/규칙 저장·로드 라운드트립을 검증한다."""
-    # 1) sys.frozen=True 시뮬레이션 경로 확인
-    orig_frozen = getattr(sys, "frozen", False)
-    orig_exe = sys.executable
-    try:
-        sys.frozen = True  # type: ignore[attr-defined]
-        sys.executable = r"C:\Portable\NEXUS_Remapper\nexus.exe"
-        frozen_path = config_store_mod.get_config_path("config.json")
-        assert str(frozen_path).endswith(r"NEXUS_Remapper\config.json")
-    finally:
-        if orig_frozen:
-            sys.frozen = orig_frozen  # type: ignore[attr-defined]
-        else:
-            delattr(sys, "frozen")
-        sys.executable = orig_exe
+    """`%APPDATA%` 기반 경로 계산, 최초 1회 마이그레이션 및 `config.json` 라운드트립을 검증한다."""
+    # 1) sys.frozen=True 및 %APPDATA% 기반 경로 계산 + 최초 1회 마이그레이션 검증
+    with tempfile.TemporaryDirectory() as appdata_tmp, tempfile.TemporaryDirectory() as legacy_tmp:
+        orig_frozen = getattr(sys, "frozen", False)
+        orig_exe = sys.executable
+        orig_appdata = os.environ.get("APPDATA")
+        try:
+            os.environ["APPDATA"] = appdata_tmp
+            sys.frozen = True  # type: ignore[attr-defined]
+            sys.executable = str(Path(legacy_tmp) / "NEXUS_Remapper.exe")
+
+            frozen_path = config_store_mod.get_config_path("config.json")
+            expected_path = Path(appdata_tmp) / "NEXUS_Remapper" / "config.json"
+            assert frozen_path == expected_path, f"Expected {expected_path}, got {frozen_path}"
+            assert str(frozen_path).endswith(r"NEXUS_Remapper\config.json")
+
+            # 기존 설치 폴더에 config.json이 있을 때 최초 1회 자동 마이그레이션 검증
+            legacy_cfg = Path(legacy_tmp) / "config.json"
+            legacy_cfg.write_text('{"version": 1, "settings": {"active_layer": "migrated"}}', encoding="utf-8")
+            migrated_path = config_manager_mod.get_config_path("config.json")
+            assert migrated_path.is_file()
+            assert '"active_layer": "migrated"' in migrated_path.read_text(encoding="utf-8")
+            assert legacy_cfg.is_file(), "Legacy config must only be copied (safe for Program Files)"
+
+            # 이미 %APPDATA%에 config.json이 존재하면 기존 파일을 덮어쓰지 않아야 함
+            migrated_path.write_text('{"version": 1, "settings": {"active_layer": "user_kept"}}', encoding="utf-8")
+            legacy_cfg.write_text('{"version": 1, "settings": {"active_layer": "should_not_overwrite"}}', encoding="utf-8")
+            second_path = config_manager_mod.get_config_path("config.json")
+            assert '"active_layer": "user_kept"' in second_path.read_text(encoding="utf-8")
+        finally:
+            if orig_frozen:
+                sys.frozen = orig_frozen  # type: ignore[attr-defined]
+            elif hasattr(sys, "frozen"):
+                delattr(sys, "frozen")
+            sys.executable = orig_exe
+            if orig_appdata is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = orig_appdata
 
     # 2) 임시 config.json 저장/로드 및 우선순위 조회 검증
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -233,6 +258,13 @@ def verify_headless_ui_and_signals() -> None:
         t3.join()
         app.processEvents()
         assert card.is_glowing is True, "Triggered card must flash neon glow!"
+        dev_card = win.device_panel._cards_by_id.get(dial_dev.device_id)  # noqa: SLF001
+        assert dev_card is not None and dev_card.is_flashing is True, (
+            "Device card border must flash orange when Signal Monitor receives input!"
+        )
+        time.sleep(0.30)
+        app.processEvents()
+        assert dev_card.is_flashing is False, "Device flash must auto-clear after timer!"
         assert "[TRIGGER]" in win.log_view.toPlainText()
 
         # 4) config.json 파일에 매핑과 등록 장치가 영구 저장되었는지 확인
@@ -535,6 +567,79 @@ def verify_headless_ui_and_signals() -> None:
         assert isinstance(win.engine_led, EmberCoreDot)
         assert any(isinstance(c, DarkroomGlowCard) for c in win.mapping_panel._cards.values())  # noqa: SLF001
 
+        # Mapping Matrix 하이브리드 장치 드롭다운 + 장치별 접기 섹션 + 양방향 동기화 검증
+        win.mapping_panel.set_active_layer("default")
+        win.mapping_panel._add_card_widget(  # noqa: SLF001
+            MappingRule(
+                device_id=dial_dev.device_id,
+                device_name=dial_dev.display_name,
+                event_type="dial_cw",
+                code=0x00E9,
+                profile="*",
+                layer="default",
+                action=ActionSpec(ActionType.ZOOM, {"direction": 1, "accel": 1.2}),
+            )
+        )
+        combo = win.mapping_panel.device_filter_combo
+        combo_ids = [combo.itemData(i) for i in range(combo.count())]
+        assert "" in combo_ids and dial_dev.device_id in combo_ids and kp_dev.device_id in combo_ids
+        combo.setCurrentIndex(0)  # 전체 장치
+        app.processEvents()
+        assert len(win.mapping_panel._section_headers) == 2  # noqa: SLF001
+        win.mapping_panel._toggle_device_section(dial_dev.device_id)  # noqa: SLF001
+        app.processEvents()
+        dial_cards = [
+            c for c in win.mapping_panel._cards.values()  # noqa: SLF001
+            if c.rule.device_id == dial_dev.device_id and c.rule.layer == "default"
+        ]
+        kp_cards = [
+            c for c in win.mapping_panel._cards.values()  # noqa: SLF001
+            if c.rule.device_id == kp_dev.device_id and c.rule.layer == "default"
+        ]
+        assert all(not c.isVisibleTo(win.mapping_panel.cards_container) for c in dial_cards)
+        assert all(c.isVisibleTo(win.mapping_panel.cards_container) for c in kp_cards)
+        win.mapping_panel._toggle_device_section(dial_dev.device_id)  # noqa: SLF001
+        app.processEvents()
+        assert all(c.isVisibleTo(win.mapping_panel.cards_container) for c in dial_cards)
+        kp_idx = combo.findData(kp_dev.device_id)
+        combo.setCurrentIndex(kp_idx)
+        app.processEvents()
+        assert win.device_panel._selected_device_id == kp_dev.device_id  # noqa: SLF001
+        assert all(c.isVisibleTo(win.mapping_panel.cards_container) for c in kp_cards)
+        assert all(not c.isVisibleTo(win.mapping_panel.cards_container) for c in dial_cards)
+        win.device_panel._select_device("")  # noqa: SLF001
+        app.processEvents()
+        assert combo.currentIndex() == 0
+
+        # 미사용(미등록) HID 장치는 드롭다운에 섞이지 않고, '사용 중' 활성화 시에만 포함되어야 함
+        unused_dev = DeviceInfo(
+            device_id="HID#VID_9999&PID_0001#UNUSED_STANDBY",
+            raw_path="",
+            h_device=55599,
+            device_type=DeviceType.KEYPAD,
+            raw_type=RIM_TYPEKEYBOARD,
+            name="Extra Unused Keyboard",
+            vid="0x9999",
+            pid="0x0001",
+            key_count=104,
+            protected=False,
+            is_connected=True,
+            is_registered=False,
+        )
+        registry._devices[unused_dev.device_id] = unused_dev  # noqa: SLF001
+        win.mapping_panel.set_available_devices(registry.get_all_devices())
+        assert combo.findData(unused_dev.device_id) == -1
+        win._on_protection_toggled(unused_dev.device_id, False)  # noqa: SLF001
+        app.processEvents()
+        assert unused_dev.is_registered is True and unused_dev.protected is False
+        assert combo.findData(unused_dev.device_id) != -1
+        win._on_protection_toggled(unused_dev.device_id, True)  # noqa: SLF001
+        app.processEvents()
+        assert unused_dev.is_registered is False and unused_dev.protected is True
+        assert combo.findData(unused_dev.device_id) == -1
+        registry._devices.pop(unused_dev.device_id, None)  # noqa: SLF001
+        win.mapping_panel.set_available_devices(registry.get_all_devices())
+
         # 14) v2.0 핵심 업그레이드 검증 (별칭, DWM 보정, 2D 미니맵, 다이얼 가속/멀티제스처, 키캡 라벨, 단일 인스턴스)
         # 14-a) 장치 별칭(Alias) 편집 및 config.json 영구 반영
         win._on_device_alias_changed(dial_dev.device_id, "내 메인 노브")  # noqa: SLF001
@@ -610,17 +715,19 @@ def verify_headless_ui_and_signals() -> None:
 
 def verify_main_entrypoint_test_mode() -> None:
     """`main.py --test-mode` 실행이 DPI V2, 엔진/UI 초기화 후 데드락 없이 종료되는지 검증한다."""
-    env = dict(os.environ)
-    env["QT_QPA_PLATFORM"] = "offscreen"
-    proc = subprocess.run(
-        [sys.executable, str(ROOT_DIR / "main.py"), "--test-mode"],
-        cwd=str(ROOT_DIR),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    assert proc.returncode == 0, f"main.py --test-mode failed: {proc.stderr}"
+    with tempfile.TemporaryDirectory() as tmp_appdata:
+        env = dict(os.environ)
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        env["APPDATA"] = tmp_appdata
+        proc = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "main.py"), "--test-mode"],
+            cwd=str(ROOT_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert proc.returncode == 0, f"main.py --test-mode failed: {proc.stderr}"
     print("[4/4] main.py --test-mode Clean Boot & Auto-Exit Check OK")
 
 

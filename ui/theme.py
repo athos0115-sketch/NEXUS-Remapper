@@ -504,6 +504,10 @@ def build_qss() -> str:
     QFrame[surfaceRole="device-card"][registered="true"] {{
         border: 1px solid {t["--border-specular-strong"]};
     }}
+    QFrame[surfaceRole="device-card"][flashing="true"] {{
+        background-color: {t["--bg-elevated"]};
+        border: 1px solid {t["--filament-orange"]};
+    }}
     QFrame[surfaceRole="status-pill"] {{
         background-color: {t["--bg-surface"]};
         border: 1px solid {t["--border-specular"]};
@@ -815,6 +819,38 @@ def build_qss() -> str:
         color: {t["--text-primary"]};
         selection-background-color: {t["--bg-elevated"]};
         selection-color: {t["--text-primary"]};
+    }}
+
+    QComboBox[role="device-filter"] {{
+        background-color: {t["--bg-inset"]};
+        color: {t["--text-primary"]};
+        border: 1px solid {t["--border-specular-strong"]};
+        border-radius: {t["--radius-sm"]};
+        padding: 3px 10px;
+        font-size: {t["--text-badge"]};
+        font-weight: 600;
+    }}
+    QComboBox[role="device-filter"][filtered="true"] {{
+        background-color: {t["--filament-gold-bg"]};
+        color: {t["--filament-gold"]};
+        border: 1px solid {t["--filament-gold-border"]};
+    }}
+    QFrame[surfaceRole="device-section-header"] {{
+        background-color: {t["--bg-inset"]};
+        border: 1px solid {t["--border-subtle"]};
+        border-radius: {t["--radius-sm"]};
+    }}
+    QPushButton[btnRole="section-toggle"] {{
+        background-color: transparent;
+        border: none;
+        color: {t["--text-primary"]};
+        text-align: left;
+        font-size: {t["--text-body"]};
+        font-weight: 600;
+        padding: 2px 4px;
+    }}
+    QPushButton[btnRole="section-toggle"]:hover {{
+        color: {t["--filament-gold"]};
     }}
 
     /* Lists, Logs & TextBrowsers */

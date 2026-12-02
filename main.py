@@ -83,7 +83,8 @@ from PyQt6.QtCore import QTimer  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon  # noqa: E402
 
 from core.actions import ActionExecutor  # noqa: E402
-from core.config_store import ConfigStore, get_config_path  # noqa: E402
+from core.config_manager import get_config_path  # noqa: E402
+from core.config_store import ConfigStore  # noqa: E402
 from core.context_watcher import ContextWatcher  # noqa: E402
 from core.device_registry import DeviceRegistry  # noqa: E402
 from core.engine_manager import EngineManager  # noqa: E402

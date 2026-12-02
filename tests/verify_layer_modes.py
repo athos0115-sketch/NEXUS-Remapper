@@ -317,6 +317,19 @@ def verify_runtime_switching_and_conflict_popup() -> None:
         assert executor.active_layer == "proc_a", "Process-mode layer must stay active on focus change"
         assert "LAYER: proc_a" in win.active_layer_lbl.text()
 
+        # Mapping Matrix에서 다른 레이어('bim', 'default') 탭 클릭 시 프로세스 폴링(proc_a)이 편집 탭을 되돌리지 않아야 함
+        win.switch_page(3)
+        win.mapping_panel._on_layer_tab_clicked("bim")  # noqa: SLF001
+        app.processEvents()
+        assert win.mapping_panel.current_layer == "bim"
+        assert executor.active_layer == "proc_a"
+        win.evaluate_process_layer_state(["AppA.exe"])
+        app.processEvents()
+        assert win.mapping_panel.current_layer == "bim", "Matrix view tab must NOT snap back to proc_a!"
+        win.mapping_panel._on_layer_tab_clicked("default")  # noqa: SLF001
+        app.processEvents()
+        assert win.mapping_panel.current_layer == "default"
+
         # AppA.exe 종료 -> 오버라이드 해제 및 현재 포그라운드(Revit.exe -> bim) 포커스 모드로 복귀
         cands_empty = win.evaluate_process_layer_state(["explorer.exe"])
         app.processEvents()

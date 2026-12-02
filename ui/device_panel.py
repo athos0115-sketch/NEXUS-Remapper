@@ -6,7 +6,7 @@ QSS 역할 속성(`surfaceRole`, `btnRole`, `pillState`)과 `EmberCoreDot`으로
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -33,13 +33,22 @@ class DeviceItemWidget(QFrame):
     protection_toggled = pyqtSignal(str, bool)
     alias_changed = pyqtSignal(str, str)
 
-    def __init__(self, device: DeviceInfo, selected: bool = False) -> None:
+    def __init__(
+        self, device: DeviceInfo, selected: bool = False, lang: str = "ko"
+    ) -> None:
         super().__init__()
         self.device = device
         self._selected = selected
+        self._lang = lang
+        self._is_flashing: bool = False
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setSingleShot(True)
+        self._flash_timer.timeout.connect(self._clear_flash)
+        is_enabled = bool(not device.protected and device.is_registered)
         self.setProperty("surfaceRole", "device-card")
         self.setProperty("selected", selected)
-        self.setProperty("registered", bool(device.is_registered and not device.protected))
+        self.setProperty("registered", is_enabled)
+        self.setProperty("flashing", False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         root = QHBoxLayout(self)
@@ -65,18 +74,18 @@ class DeviceItemWidget(QFrame):
         top_row = QHBoxLayout()
         top_row.setSpacing(6)
 
-        if device.protected:
-            dot = EmberCoreDot(live=False, tone="orange", size=12)
-            dot.setToolTip("Protected (입력 보호 잠금)")
-        elif device.is_registered and device.is_connected:
+        if is_enabled and device.is_connected:
             dot = EmberCoreDot(live=True, tone="gold", size=12)
-            dot.setToolTip("Active Auxiliary (리매핑 활성)")
-        elif device.is_connected:
-            dot = EmberCoreDot(live=False, tone="muted", size=12)
-            dot.setToolTip("Auxiliary Standby (대기 중)")
+            dot.setToolTip(tr(lang, "hub_state_enabled"))
+        elif is_enabled:
+            dot = EmberCoreDot(live=False, tone="gold", size=12)
+            dot.setToolTip(tr(lang, "hub_state_enabled"))
+        elif device.is_primary_safeguard and device.protected:
+            dot = EmberCoreDot(live=False, tone="orange", size=12)
+            dot.setToolTip(tr(lang, "hub_state_safeguard"))
         else:
             dot = EmberCoreDot(live=False, tone="muted", size=12)
-            dot.setToolTip("Offline")
+            dot.setToolTip(tr(lang, "hub_state_disabled"))
         top_row.addWidget(dot)
 
         self.name_lbl = QLabel(device.display_name)
@@ -115,9 +124,12 @@ class DeviceItemWidget(QFrame):
         bottom_row = QHBoxLayout()
         bottom_row.setSpacing(6)
 
-        reason_text = device.protection_reason or (
-            "Remappable auxiliary" if not device.protected else "Protected"
-        )
+        if is_enabled:
+            reason_text = tr(lang, "hub_reason_enabled")
+        elif device.is_primary_safeguard and device.protected:
+            reason_text = tr(lang, "hub_reason_safeguard")
+        else:
+            reason_text = tr(lang, "hub_reason_disabled")
         reason_lbl = QLabel(reason_text)
         reason_lbl.setProperty("role", "muted")
         bottom_row.addWidget(reason_lbl, 1)
@@ -126,16 +138,16 @@ class DeviceItemWidget(QFrame):
         self.lock_btn.setProperty("btnRole", "protect-badge")
         self.lock_btn.setFixedHeight(22)
         self.lock_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        if device.protected:
+        if is_enabled:
+            self.lock_btn.setText(tr(lang, "hub_state_enabled"))
+            self.lock_btn.setProperty("state", "active")
+        elif device.is_primary_safeguard and device.protected:
             self.lock_btn.setIcon(make_vector_icon("shield", "--filament-orange-text", 11))
             self.lock_btn.setIconSize(QSize(11, 11))
-            self.lock_btn.setText("Protected")
+            self.lock_btn.setText(tr(lang, "hub_state_safeguard"))
             self.lock_btn.setProperty("state", "protected")
-        elif device.is_registered:
-            self.lock_btn.setText("Auxiliary")
-            self.lock_btn.setProperty("state", "active")
         else:
-            self.lock_btn.setText("Standby")
+            self.lock_btn.setText(tr(lang, "hub_state_disabled"))
             self.lock_btn.setProperty("state", "standby")
         repolish(self.lock_btn)
         self.lock_btn.clicked.connect(self._on_toggle_lock)
@@ -176,19 +188,37 @@ class DeviceItemWidget(QFrame):
             self.alias_changed.emit(self.device.device_id, new_alias.strip())
 
     def _on_toggle_lock(self) -> None:
-        target_protected = not self.device.protected
-        if not target_protected and self.device.is_primary_safeguard:
+        is_enabled = bool(not self.device.protected and self.device.is_registered)
+        target_protected = is_enabled
+        if not target_protected and self.device.is_primary_safeguard and self.device.protected:
             reply = QMessageBox.warning(
                 self,
                 "주 입력 장치 보호 해제 경고",
                 f"'{self.device.display_name}' 장치는 메인 키보드 안전장치(Primary Safeguard)로 보호 중입니다.\n"
-                "잠금을 해제하면 실수로 입력이 차단될 수 있습니다. 정말 해제하시겠습니까?",
+                "사용으로 전환하면 실수로 입력이 차단될 수 있습니다. 정말 사용하시겠습니까?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
         self.protection_toggled.emit(self.device.device_id, target_protected)
+
+    @property
+    def is_flashing(self) -> bool:
+        """입력 신호 수신 시 오렌지색 테두리 점등 여부를 반환한다."""
+        return self._is_flashing
+
+    def flash_activity(self, duration_ms: int = 260) -> None:
+        """입력 신호 발생 시 좌측 장치 카드 테두리를 은은한 오렌지색으로 점등한다."""
+        self._is_flashing = True
+        self.setProperty("flashing", True)
+        repolish(self)
+        self._flash_timer.start(duration_ms)
+
+    def _clear_flash(self) -> None:
+        self._is_flashing = False
+        self.setProperty("flashing", False)
+        repolish(self)
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         self.clicked.emit(self.device.device_id)
@@ -211,6 +241,8 @@ class DevicePanel(DarkroomSurfaceCard):
         self._selected_device_id: str = ""
         self._listening: bool = False
         self._lang: str = "ko"
+        self._last_devices: list[DeviceInfo] = []
+        self._cards_by_id: dict[str, DeviceItemWidget] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 16)
@@ -271,6 +303,8 @@ class DevicePanel(DarkroomSurfaceCard):
         self.all_btn.setText(tr(lang, "hub_all"))
         self.refresh_btn.setText(tr(lang, "hub_scan"))
         self._update_listen_button_style(self._listening)
+        if self._last_devices:
+            self.refresh_devices(self._last_devices)
 
     def _update_listen_button_style(self, active: bool) -> None:
         self.listen_btn.setProperty("active", active)
@@ -305,8 +339,22 @@ class DevicePanel(DarkroomSurfaceCard):
         self._selected_device_id = device_id
         self.device_selected.emit(device_id)
 
+    def set_selected_device(self, device_id: str) -> None:
+        """시그널 재발행 없이 현재 선택 장치 상태만 동기화한다."""
+        self._selected_device_id = device_id
+
+    def flash_device(self, device_id: str, duration_ms: int = 260) -> bool:
+        """지정 `device_id` 카드의 테두리를 짧은 오렌지색 불빛으로 점등한다."""
+        card = self._cards_by_id.get(device_id)
+        if card is None:
+            return False
+        card.flash_activity(duration_ms=duration_ms)
+        return True
+
     def refresh_devices(self, devices: list[DeviceInfo]) -> None:
-        """장치 목록을 정렬(등록 보조 -> 미등록 보조 -> Protected)하여 UI에 반영한다."""
+        """장치 목록을 정렬(사용 중 -> 미사용 -> 메인 보호)하여 UI에 반영한다."""
+        self._last_devices = list(devices)
+        self._cards_by_id.clear()
         while self.list_layout.count() > 1:
             item = self.list_layout.takeAt(0)
             widget = item.widget()
@@ -317,23 +365,30 @@ class DevicePanel(DarkroomSurfaceCard):
         sorted_devs = sorted(
             devices,
             key=lambda d: (
-                0 if (d.is_registered and not d.protected) else (1 if not d.protected else 2),
+                0
+                if (d.is_registered and not d.protected)
+                else (2 if (d.is_primary_safeguard and d.protected) else 1),
                 0 if d.device_type == DeviceType.HID_DIAL else 1,
                 d.display_name.lower(),
             ),
         )
 
-        aux_count = sum(1 for d in sorted_devs if not d.protected and d.is_connected)
-        prot_count = sum(1 for d in sorted_devs if d.protected and d.is_connected)
+        active_count = sum(1 for d in sorted_devs if not d.protected and d.is_registered)
+        idle_count = len(sorted_devs) - active_count
         self.count_lbl.setText(
-            f"Devices {len(sorted_devs):02d}  ·  Aux {aux_count:02d}  ·  Protected {prot_count:02d}"
+            tr(self._lang, "hub_summary").format(
+                total=len(sorted_devs), active=active_count, idle=idle_count
+            )
         )
 
         for dev in sorted_devs:
             card = DeviceItemWidget(
-                dev, selected=(dev.device_id == self._selected_device_id)
+                dev,
+                selected=(dev.device_id == self._selected_device_id),
+                lang=self._lang,
             )
             card.clicked.connect(self._select_device)
             card.protection_toggled.connect(self.protection_toggled.emit)
             card.alias_changed.connect(self.alias_changed.emit)
+            self._cards_by_id[dev.device_id] = card
             self.list_layout.insertWidget(self.list_layout.count() - 1, card)

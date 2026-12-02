@@ -33,12 +33,14 @@ from core.actions import (
     get_registered_actions,
 )
 from core.config_store import MappingRule
+from core.device_registry import DeviceInfo
 from core.events import InputEvent, normalize_binding_event_type
 from ui.i18n import tr
 from ui.theme import TOKENS, action_pill_state, repolish
 from ui.widgets import (
     DarkroomGlowCard,
     DarkroomSurfaceCard,
+    EmberCoreDot,
     PrecisionTickSlider,
     ShortcutRecorderDialog,
     ToggleSwitch,
@@ -495,6 +497,7 @@ class MappingCardsPanel(DarkroomSurfaceCard):
     rule_deleted = pyqtSignal(str)      # rule_id
     rules_cleared = pyqtSignal(list)    # list[str]
     layer_selected = pyqtSignal(str)
+    device_filter_changed = pyqtSignal(str)
     listen_toggled = pyqtSignal(bool)
     export_matrix_requested = pyqtSignal()
     import_matrix_requested = pyqtSignal()
@@ -511,12 +514,16 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         )
         self._layers = list(layers or ["default", "bim", "media"])
         self._available_presets: list[str] = []
+        self._available_devices: list[DeviceInfo] = []
+        self._device_info_by_id: dict[str, DeviceInfo] = {}
         self._filter_device_id: str = ""
         self._filter_profile: str = "전체"
         self._lang: str = "ko"
         self._listen_active: bool = False
         self._cards: dict[str, MappingCardWidget] = {}
         self._layer_buttons: dict[str, QPushButton] = {}
+        self._collapsed_devices: set[str] = set()
+        self._section_headers: list[QWidget] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 16)
@@ -529,9 +536,20 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         self.title_lbl.setProperty("role", "card-title")
         header.addWidget(self.title_lbl)
 
-        self.filter_lbl = QLabel("전체 장치")
-        self.filter_lbl.setProperty("pillState", "gold")
-        header.addWidget(self.filter_lbl)
+        self.device_filter_combo = QComboBox()
+        self.device_filter_combo.setProperty("role", "device-filter")
+        self.device_filter_combo.setProperty("filtered", False)
+        self.device_filter_combo.setFixedHeight(28)
+        self.device_filter_combo.setMinimumWidth(180)
+        self.device_filter_combo.setMaximumWidth(280)
+        self.device_filter_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.device_filter_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.device_filter_combo.currentIndexChanged.connect(
+            self._on_device_combo_changed
+        )
+        header.addWidget(self.device_filter_combo)
 
         self._seg_frame = QFrame()
         self._seg_frame.setProperty("surfaceRole", "inset")
@@ -626,20 +644,21 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         layout.addWidget(self.scroll, 1)
 
         self.set_layers(self._layers)
+        self._rebuild_device_filter_combo()
         self._update_listen_btn_style(False)
 
     def apply_language(self, lang: str) -> None:
         """언어 전환 시 매핑 매트릭스 라벨을 즉시 갱신한다."""
         self._lang = lang
         self.title_lbl.setText(tr(lang, "matrix_title"))
-        if not self._filter_device_id:
-            self.filter_lbl.setText(tr(lang, "matrix_all_devices"))
+        self._rebuild_device_filter_combo()
         self.clear_btn.setText(tr(lang, "clear_mappings"))
         self.export_btn.setText(tr(lang, "export_matrix"))
         self.import_btn.setText(tr(lang, "import_matrix"))
         self.listen_banner.setText(tr(lang, "matrix_listen_banner"))
         self.empty_hint.setText(tr(lang, "matrix_empty_hint"))
         self._update_listen_btn_style(self._listen_active)
+        self._apply_filter_visibility()
 
     def set_layers(self, layers: list[str]) -> None:
         """사용자 정의 레이어 목록 변경 시 세그먼트 탭과 카드 드롭다운을 동적 재구성한다."""
@@ -728,6 +747,11 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         self._apply_filter_visibility()
         self.layer_selected.emit(layer)
 
+    @property
+    def current_layer(self) -> str:
+        """현재 Mapping Matrix에서 조회/편집 중인 레이어 이름을 반환한다."""
+        return self.layer_selector.currentText() or "default"
+
     def set_active_layer(self, layer: str) -> None:
         """활성 레이어 탭과 숨김 콤보박스를 동기화한다."""
         if self.layer_selector.findText(layer) == -1:
@@ -738,13 +762,190 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         self._sync_layer_tab_styles(layer)
         self._apply_filter_visibility()
 
-    def set_device_filter(self, device_id: str, label: str = "") -> None:
-        """좌측 패널에서 선택한 장치만 필터링해 표시한다."""
-        self._filter_device_id = device_id
-        self.filter_lbl.setText(
-            label or (tr(self._lang, "matrix_all_devices") if not device_id else device_id)
-        )
+    def set_available_devices(self, devices: list[DeviceInfo]) -> None:
+        """활성/연결 장치 목록을 갱신해 상단 드롭다운과 섹션 헤더를 동기화한다."""
+        self._available_devices = list(devices)
+        self._device_info_by_id = {d.device_id: d for d in self._available_devices}
+        self._rebuild_device_filter_combo()
         self._apply_filter_visibility()
+
+    def _resolve_device_label(
+        self,
+        dev_id: str,
+        fallback_name: str = "",
+        include_status: bool = True,
+    ) -> str:
+        dev = self._device_info_by_id.get(dev_id)
+        base = dev.display_name if dev is not None else (fallback_name or dev_id)
+        if not include_status or dev is None:
+            return base
+        tags: list[str] = []
+        if dev.protected:
+            tags.append("Protected")
+        elif not dev.is_connected:
+            tags.append("Offline")
+        return f"{base} [{', '.join(tags)}]" if tags else base
+
+    def _rebuild_device_filter_combo(self, explicit_label: str = "") -> None:
+        target_id = self._filter_device_id
+        rule_dev_names: dict[str, str] = {}
+        for card in self._cards.values():
+            if card.rule.device_id and card.rule.device_id not in rule_dev_names:
+                rule_dev_names[card.rule.device_id] = card.rule.device_name
+
+        # 1) 프로그램에서 '사용 중'(비보호 + 등록됨)으로 활성화된 장치만 우선 포함
+        active_devs = sorted(
+            [
+                d
+                for d in self._available_devices
+                if not d.protected and d.is_registered
+            ],
+            key=lambda d: (
+                0 if d.device_type.value == "hid_dial" else 1,
+                d.display_name.lower(),
+            ),
+        )
+        ordered_ids: list[str] = [d.device_id for d in active_devs]
+
+        # 2) 기존 매핑 규칙을 보유한 장치 또는 명시적으로 선택된 장치 포함
+        for dev_id in rule_dev_names:
+            if dev_id not in ordered_ids:
+                ordered_ids.append(dev_id)
+        if target_id and target_id not in ordered_ids:
+            ordered_ids.append(target_id)
+
+        # 동일 표시명을 가진 장치가 2개 이상이면 VID:PID / UP 로 구분
+        base_names: dict[str, str] = {}
+        name_counts: dict[str, int] = {}
+        for dev_id in ordered_ids:
+            fb = explicit_label if dev_id == target_id and explicit_label else rule_dev_names.get(dev_id, "")
+            base = self._resolve_device_label(dev_id, fallback_name=fb, include_status=False)
+            base_names[dev_id] = base
+            name_counts[base] = name_counts.get(base, 0) + 1
+
+        self.device_filter_combo.blockSignals(True)
+        self.device_filter_combo.clear()
+        self.device_filter_combo.addItem(tr(self._lang, "matrix_all_devices"), "")
+
+        selected_idx = 0
+        for dev_id in ordered_ids:
+            fb = explicit_label if dev_id == target_id and explicit_label else rule_dev_names.get(dev_id, "")
+            label = self._resolve_device_label(dev_id, fallback_name=fb, include_status=True)
+            base = base_names.get(dev_id, "")
+            if name_counts.get(base, 0) > 1:
+                dev = self._device_info_by_id.get(dev_id)
+                disambig = dev.vid_pid_label if dev is not None else dev_id[-8:]
+                label = f"{label} ({disambig})"
+            self.device_filter_combo.addItem(label, dev_id)
+            self.device_filter_combo.setItemData(
+                self.device_filter_combo.count() - 1,
+                dev_id,
+                Qt.ItemDataRole.ToolTipRole,
+            )
+            if dev_id == target_id:
+                selected_idx = self.device_filter_combo.count() - 1
+
+        self.device_filter_combo.setCurrentIndex(selected_idx)
+        self.device_filter_combo.blockSignals(False)
+
+        self.device_filter_combo.setProperty("filtered", bool(target_id))
+        repolish(self.device_filter_combo)
+
+    def _on_device_combo_changed(self, idx: int) -> None:
+        dev_id = str(self.device_filter_combo.itemData(idx) or "")
+        self._filter_device_id = dev_id
+        if dev_id:
+            self._collapsed_devices.discard(dev_id)
+        self.device_filter_combo.setProperty("filtered", bool(dev_id))
+        repolish(self.device_filter_combo)
+        self._apply_filter_visibility()
+        self.device_filter_changed.emit(dev_id)
+
+    def set_device_filter(self, device_id: str, label: str = "") -> None:
+        """좌측 패널 또는 내부 컨트롤 선택에 맞춰 장치 필터를 동기화한다."""
+        self._filter_device_id = device_id
+        if device_id:
+            self._collapsed_devices.discard(device_id)
+        self._rebuild_device_filter_combo(explicit_label=label)
+        self._apply_filter_visibility()
+
+    def _toggle_device_section(self, device_id: str) -> None:
+        if device_id in self._collapsed_devices:
+            self._collapsed_devices.discard(device_id)
+        else:
+            self._collapsed_devices.add(device_id)
+        self._apply_filter_visibility()
+
+    def _select_device_from_section(self, device_id: str) -> None:
+        self.set_device_filter(device_id)
+        self.device_filter_changed.emit(device_id)
+
+    def _build_device_section_header(
+        self,
+        dev_id: str,
+        cards: list[MappingCardWidget],
+        collapsed: bool,
+        single_mode: bool,
+    ) -> QFrame:
+        dev = self._device_info_by_id.get(dev_id)
+        fallback_name = cards[0].rule.device_name if cards else dev_id
+        dev_name = self._resolve_device_label(
+            dev_id, fallback_name=fallback_name, include_status=False
+        )
+
+        hdr = QFrame()
+        hdr.setProperty("surfaceRole", "device-section-header")
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(10, 6, 10, 6)
+        hl.setSpacing(8)
+
+        if dev is not None:
+            if dev.protected:
+                dot = EmberCoreDot(live=False, tone="orange", size=12)
+            elif dev.is_connected:
+                dot = EmberCoreDot(live=True, tone="gold", size=12)
+            else:
+                dot = EmberCoreDot(live=False, tone="muted", size=12)
+        else:
+            dot = EmberCoreDot(live=False, tone="muted", size=12)
+        hl.addWidget(dot)
+
+        arrow = "▸" if collapsed else "▾"
+        toggle_btn = QPushButton(f"{arrow}  {dev_name}")
+        toggle_btn.setProperty("btnRole", "section-toggle")
+        toggle_btn.setToolTip(dev_id)
+        toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle_btn.clicked.connect(
+            lambda _chk=False, did=dev_id: self._toggle_device_section(did)
+        )
+        hl.addWidget(toggle_btn)
+
+        count_pill = QLabel(str(len(cards)))
+        count_pill.setProperty("pillState", "neutral")
+        hl.addWidget(count_pill)
+
+        if dev is not None and dev.protected:
+            prot_pill = QLabel(tr(self._lang, "matrix_device_protected_tag"))
+            prot_pill.setProperty("pillState", "orange")
+            hl.addWidget(prot_pill)
+        elif dev is not None and not dev.is_connected:
+            off_pill = QLabel(tr(self._lang, "matrix_device_offline_tag"))
+            off_pill.setProperty("pillState", "neutral")
+            hl.addWidget(off_pill)
+
+        hl.addStretch(1)
+
+        focus_key = "matrix_show_all_devices" if single_mode else "matrix_device_only"
+        focus_btn = QPushButton(tr(self._lang, focus_key))
+        focus_btn.setProperty("btnRole", "quiet")
+        focus_btn.setFixedHeight(22)
+        focus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        target_id = "" if single_mode else dev_id
+        focus_btn.clicked.connect(
+            lambda _chk=False, did=target_id: self._select_device_from_section(did)
+        )
+        hl.addWidget(focus_btn)
+        return hdr
 
     def _card_matches_current_scope(self, card: MappingCardWidget) -> bool:
         if self._filter_device_id and card.rule.device_id != self._filter_device_id:
@@ -756,32 +957,79 @@ class MappingCardsPanel(DarkroomSurfaceCard):
             return False
         return True
 
+    def _clear_section_headers(self) -> None:
+        for hdr in self._section_headers:
+            hdr.setParent(None)
+            hdr.deleteLater()
+        self._section_headers.clear()
+
     def _apply_filter_visibility(self) -> None:
         while self.cards_layout.count():
             self.cards_layout.takeAt(0)
+        self._clear_section_headers()
 
         visible_cards: list[MappingCardWidget] = []
         for card in self._cards.values():
             show = self._card_matches_current_scope(card)
-            card.setVisible(show)
-            if show:
+            if not show:
+                card.setVisible(False)
+            else:
                 visible_cards.append(card)
 
-        for idx, card in enumerate(visible_cards):
-            self.cards_layout.addWidget(card, idx // 2, idx % 2)
+        if not visible_cards:
+            self.cards_layout.setRowStretch(0, 1)
+            self.empty_hint.setVisible(True)
+            self.scroll.setVisible(False)
+            return
 
-        spacer_row = (len(visible_cards) + 1) // 2
-        self.cards_layout.setRowStretch(spacer_row, 1)
-        for r in range(spacer_row):
+        groups: dict[str, list[MappingCardWidget]] = {}
+        for card in visible_cards:
+            groups.setdefault(card.rule.device_id, []).append(card)
+
+        # 활성 장치 우선, 오프라인/미등록 후순위 정렬
+        def _group_sort_key(item: tuple[str, list[MappingCardWidget]]) -> tuple[int, str]:
+            dev_id, grp = item
+            dev = self._device_info_by_id.get(dev_id)
+            if dev is not None:
+                rank = 0 if (not dev.protected and dev.is_connected) else (1 if not dev.protected else 2)
+                name = dev.display_name.lower()
+            else:
+                rank = 3
+                name = (grp[0].rule.device_name or dev_id).lower()
+            return rank, name
+
+        single_mode = bool(self._filter_device_id)
+        row = 0
+        for dev_id, grp_cards in sorted(groups.items(), key=_group_sort_key):
+            collapsed = (not single_mode) and (dev_id in self._collapsed_devices)
+            hdr = self._build_device_section_header(
+                dev_id, grp_cards, collapsed=collapsed, single_mode=single_mode
+            )
+            self._section_headers.append(hdr)
+            self.cards_layout.addWidget(hdr, row, 0, 1, 2)
+            row += 1
+
+            if collapsed:
+                for card in grp_cards:
+                    card.setVisible(False)
+            else:
+                for idx, card in enumerate(grp_cards):
+                    card.setVisible(True)
+                    self.cards_layout.addWidget(card, row + (idx // 2), idx % 2)
+                row += (len(grp_cards) + 1) // 2
+
+        self.cards_layout.setRowStretch(row, 1)
+        for r in range(row):
             self.cards_layout.setRowStretch(r, 0)
 
-        self.empty_hint.setVisible(len(visible_cards) == 0)
-        self.scroll.setVisible(len(visible_cards) > 0)
+        self.empty_hint.setVisible(False)
+        self.scroll.setVisible(True)
 
     def load_rules(self, rules: list[MappingRule]) -> None:
         """저장된 `MappingRule` 목록으로부터 2열 카드 그리드를 일괄 재구성한다."""
         while self.cards_layout.count():
             self.cards_layout.takeAt(0)
+        self._clear_section_headers()
 
         for card in self._cards.values():
             card.setParent(None)
@@ -789,7 +1037,8 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         self._cards.clear()
 
         for rule in rules:
-            self._add_card_widget(rule)
+            self._add_card_widget(rule, refresh=False)
+        self._rebuild_device_filter_combo()
         self._apply_filter_visibility()
 
     def set_available_presets(self, preset_names: list[str]) -> None:
@@ -803,7 +1052,9 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         for card in self._cards.values():
             card.refresh_action_registry()
 
-    def _add_card_widget(self, rule: MappingRule) -> MappingCardWidget:
+    def _add_card_widget(
+        self, rule: MappingRule, refresh: bool = True
+    ) -> MappingCardWidget:
         card = MappingCardWidget(
             rule,
             profiles=self._profiles,
@@ -813,7 +1064,9 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         card.rule_changed.connect(self.rule_upserted.emit)
         card.delete_requested.connect(self._on_delete_card)
         self._cards[rule.rule_id] = card
-        self._apply_filter_visibility()
+        if refresh:
+            self._rebuild_device_filter_combo()
+            self._apply_filter_visibility()
         return card
 
     def _on_delete_card(self, rule_id: str) -> None:
@@ -822,6 +1075,7 @@ class MappingCardsPanel(DarkroomSurfaceCard):
             self.cards_layout.removeWidget(card)
             card.setParent(None)
             card.deleteLater()
+        self._rebuild_device_filter_combo()
         self._apply_filter_visibility()
         self.rule_deleted.emit(rule_id)
 
@@ -857,6 +1111,7 @@ class MappingCardsPanel(DarkroomSurfaceCard):
                 card.setParent(None)
                 card.deleteLater()
 
+        self._rebuild_device_filter_combo()
         self._apply_filter_visibility()
         self.rules_cleared.emit(target_ids)
         return target_ids
@@ -872,12 +1127,19 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         if event.is_release:
             return None
 
+        self._collapsed_devices.discard(event.device_id)
+        if self._filter_device_id and self._filter_device_id != event.device_id:
+            self.set_device_filter("")
+            self.device_filter_changed.emit("")
+
         for card in self._cards.values():
             if (
                 card.rule.trigger_key == event.binding_key
                 and card.rule.profile == profile
                 and card.rule.layer == layer
             ):
+                self._apply_filter_visibility()
+                self.scroll.ensureWidgetVisible(card)
                 card.trigger_glow(TOKENS["--filament-orange"])
                 return card.rule
 
@@ -893,6 +1155,7 @@ class MappingCardsPanel(DarkroomSurfaceCard):
             action=default_action,
         )
         card = self._add_card_widget(new_rule)
+        self.scroll.ensureWidgetVisible(card)
         card.trigger_glow(TOKENS["--filament-gold"])
         self.rule_upserted.emit(new_rule)
         return new_rule

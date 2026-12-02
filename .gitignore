@@ -10,8 +10,10 @@ __pycache__/
 
 # PyInstaller intermediate build artifacts
 build_release/
+build_release_onedir/
 *.spec
 
 # Personal device & runtime configurations (auto-generated on launch)
 config.json
 dist_release/config.json
+dist_release/NEXUS_Remapper/config.json

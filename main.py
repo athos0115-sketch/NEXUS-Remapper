@@ -164,6 +164,7 @@ def build_application(
     prefer_kernel = bool(settings.get("prefer_kernel_engine", True))
     engine_manager.set_bypass(bool(settings.get("bypass_remapping", False)))
     engine_manager.start(prefer_kernel=prefer_kernel)
+    window._sync_active_suppressed_vks()  # noqa: SLF001
     window._update_engine_badge(engine_manager.mode, engine_manager.fallback_reason)  # noqa: SLF001
 
     return app, window

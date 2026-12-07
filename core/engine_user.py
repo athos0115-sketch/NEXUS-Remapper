@@ -16,8 +16,14 @@ from dataclasses import dataclass
 from typing import Callable
 
 from core.device_registry import WM_DEVICECHANGE, DeviceInfo, DeviceRegistry
-from core.events import EngineSource, EventType, InputEvent
+from core.events import (
+    NEXUS_INJECTED_EXTRA_INFO,
+    EngineSource,
+    EventType,
+    InputEvent,
+)
 from core.hid_dial import (
+    CONSUMER_SUPPRESSIBLE_VKS,
     RAWINPUTDEVICE,
     RIDEV_INPUTSINK,
     RIM_TYPEHID,
@@ -217,11 +223,13 @@ class UserFallbackEngine:
         on_panic_exit: Callable[[], None] | None = None,
         install_ll_hook: bool = True,
         hid_parser: HidDialParser | None = None,
+        ll_consumer_only: bool = False,
     ) -> None:
         self._registry = registry
         self._on_event = on_event
         self._on_panic_exit = on_panic_exit
         self._install_ll_hook = install_ll_hook
+        self._ll_consumer_only = ll_consumer_only
         self._hid_parser = hid_parser or HidDialParser()
 
         self._lock = threading.RLock()
@@ -241,6 +249,8 @@ class UserFallbackEngine:
         self._recent_raw_keys: deque[_RawKeyAttribution] = deque(maxlen=32)
         self._suppressed_vks: dict[int, float] = {}
         self._suppressed_up_vks: dict[int, float] = {}
+        self._active_suppressed_vks: set[int] = set()
+        self._rule_scoped_suppression: bool = False
 
         # 비상 탈출(ESC + F12) 및 일시정지(Bypass) 상태
         self._esc_down = False
@@ -287,6 +297,15 @@ class UserFallbackEngine:
         """등록된 이벤트 수신기로 `InputEvent`를 전달한다."""
         if self._on_event is not None:
             self._on_event(event)
+
+    def set_active_suppressed_vks(self, vks: set[int] | list[int] | tuple[int, ...]) -> None:
+        """현재 활성 레이어/프로파일에서 매핑이 지정된 Consumer VK 차단 목록을 동기 설정한다."""
+        with self._lock:
+            self._rule_scoped_suppression = True
+            self._active_suppressed_vks = {int(v) for v in vks}
+            if not self._active_suppressed_vks:
+                self._suppressed_vks.clear()
+                self._suppressed_up_vks.clear()
 
     def _mark_vk_suppressed(self, vk: int, ttl_sec: float = 0.15) -> None:
         """다이얼/Consumer HID에 의해 발생한 OS 레거시 VK를 한시적으로 차단 예약한다."""
@@ -376,10 +395,14 @@ class UserFallbackEngine:
             dw_count=dw_count,
         )
 
-        # 이미 등록된 비보호 다이얼/HID인 경우에만 OS 기본 동작(볼륨 등)을 차단
+        # 현재 활성 규칙과 매칭된 Consumer HID 입력만 OS 기본 동작(볼륨/음소거 등)을 차단
         if device.is_registered:
+            with self._lock:
+                rule_scoped = self._rule_scoped_suppression
+                active_vks = set(self._active_suppressed_vks)
             for vk in parsed.suppress_vks:
-                self._mark_vk_suppressed(vk)
+                if not rule_scoped or vk in active_vks:
+                    self._mark_vk_suppressed(vk)
 
         for ev in parsed.events:
             self._emit_event(ev)
@@ -391,6 +414,7 @@ class UserFallbackEngine:
         vk_code: int,
         scan_code: int,
         flags: int,
+        dw_extra_info: int = 0,
     ) -> tuple[bool, bool]:
         """`WH_KEYBOARD_LL` 이벤트를 판정한다.
 
@@ -400,48 +424,67 @@ class UserFallbackEngine:
             - `panic_triggered=True`: `ESC + F12` 비상 탈출 조건 성립.
         """
         del scan_code
-        # SendInput 등 소프트웨어 주입 입력(LLKHF_INJECTED)은 절대 재차단하지 않음
-        if flags & LLKHF_INJECTED:
+        # NEXUS 자체가 SendInput으로 주입한 합성 입력은 재차단하지 않음
+        if dw_extra_info == NEXUS_INJECTED_EXTRA_INFO:
+            return False, False
+
+        is_injected = bool(flags & LLKHF_INJECTED)
+        # 일반 키보드 소프트웨어 주입(SendInput/IME 등)은 통과시키되,
+        # OS hidserv가 LLKHF_INJECTED(0x10)로 주입하는 Consumer 볼륨/미디어 VK는 아래 억제 규칙으로 판정한다.
+        if is_injected and vk_code not in CONSUMER_SUPPRESSIBLE_VKS:
             return False, False
 
         is_up = bool(flags & LLKHF_UP)
 
-        # 최우선 비상 탈출(ESC + F12) 검사
-        if vk_code == VK_ESCAPE:
-            self._esc_down = not is_up
-        elif vk_code == VK_F12:
-            self._f12_down = not is_up
+        # 최우선 비상 탈출(ESC + F12) 검사 (물리 키만 인정)
+        if not is_injected:
+            if vk_code == VK_ESCAPE:
+                self._esc_down = not is_up
+            elif vk_code == VK_F12:
+                self._f12_down = not is_up
 
-        if self._esc_down and self._f12_down and not self._panic_fired:
-            self._panic_fired = True
-            return False, True
+            if self._esc_down and self._f12_down and not self._panic_fired:
+                self._panic_fired = True
+                return False, True
 
-        # 일시정지(Bypass) 중에는 모든 물리 키/미디어 키를 차단 없이 통과
-        if self.bypass and not self._registry.is_listening:
+        # 일시정지(Bypass) 또는 Listen Mode 중에는 물리 키/미디어 키를 통과
+        if (self.bypass and not self._registry.is_listening) or self._registry.is_listening:
             return False, False
 
-        # 1) Consumer Control HID(다이얼 등)에서 예약한 레거시 미디어 VK 차단 확인
-        if self._consume_suppressed_vk(vk_code, is_up=is_up):
-            return True, False
-
-        # 2) 최근 Raw Input 키보드 귀속 버퍼와 대조
+        # 1) 최근 Raw Input 키보드 귀속 버퍼와 대조 (Protected 메인 키보드는 절대 차단 금지)
         now = time.monotonic()
-        with self._lock:
-            matched_attr: _RawKeyAttribution | None = None
-            # 최신 항목부터 역순 탐색 (100ms 이내 매칭)
-            for idx in range(len(self._recent_raw_keys) - 1, -1, -1):
-                attr = self._recent_raw_keys[idx]
-                if now - attr.timestamp > 0.10:
-                    continue
-                if attr.vk == vk_code and attr.is_up == is_up:
-                    matched_attr = attr
-                    del self._recent_raw_keys[idx]
-                    break
+        matched_attr: _RawKeyAttribution | None = None
+        if not self._ll_consumer_only and not is_injected:
+            with self._lock:
+                for idx in range(len(self._recent_raw_keys) - 1, -1, -1):
+                    attr = self._recent_raw_keys[idx]
+                    if now - attr.timestamp > 0.10:
+                        continue
+                    if attr.vk == vk_code and attr.is_up == is_up:
+                        matched_attr = attr
+                        del self._recent_raw_keys[idx]
+                        break
 
         if matched_attr is not None:
             dev = matched_attr.device
-            if not dev.protected and dev.is_registered:
+            if dev.protected:
+                return False, False
+            if dev.is_registered:
                 return True, False
+
+        # 2) Consumer Control HID 동기 규칙 기반 차단 (WM_INPUT 도착 전 훅 선행 호출 경합 방지)
+        with self._lock:
+            rule_scoped = self._rule_scoped_suppression
+            is_rule_suppressed = vk_code in self._active_suppressed_vks
+
+        if rule_scoped:
+            if is_rule_suppressed:
+                return True, False
+            return False, False
+
+        # 3) 단독 엔진 레거시 TTL 차단 확인 (하위 호환)
+        if self._consume_suppressed_vk(vk_code, is_up=is_up):
+            return True, False
 
         return False, False
 
@@ -525,6 +568,7 @@ class UserFallbackEngine:
                 vk_code=int(kb_ll.vkCode),
                 scan_code=int(kb_ll.scanCode),
                 flags=int(kb_ll.flags),
+                dw_extra_info=int(kb_ll.dwExtraInfo),
             )
             if panic:
                 if self._on_panic_exit is not None:

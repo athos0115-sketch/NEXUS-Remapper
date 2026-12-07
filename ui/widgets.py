@@ -898,21 +898,27 @@ def qt_key_event_to_combo(event: QKeyEvent) -> str:
 class ShortcutRecorderDialog(QDialog):
     """사용자가 실제 키 조합을 눌러 단축키를 즉시 녹화하는 Darkroom 대화상자."""
 
-    def __init__(self, initial_combo: str = "", parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        initial_combo: str = "",
+        lang: str = "ko",
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.recorded_combo: str = initial_combo
-        self.setWindowTitle("Shortcut Recorder")
+        self._lang: str = lang
+        self.setWindowTitle(tr(lang, "shortcut_recorder_title"))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        hint = QLabel("원하는 단축키 조합을 누르세요 (예: Ctrl + Shift + S)")
+        hint = QLabel(tr(lang, "shortcut_recorder_hint"))
         hint.setProperty("role", "secondary")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(hint)
 
-        self.preview_lbl = QLabel(initial_combo or "키 입력 대기 중")
+        self.preview_lbl = QLabel(initial_combo or tr(lang, "shortcut_recorder_waiting"))
         self.preview_lbl.setFixedHeight(44)
         self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_lbl.setProperty("pillState", "gold")
@@ -922,19 +928,19 @@ class ShortcutRecorderDialog(QDialog):
         btn_row.setSpacing(8)
         btn_row.addStretch(1)
 
-        cancel_btn = QPushButton("취소")
+        cancel_btn = QPushButton(tr(lang, "common_cancel"))
         cancel_btn.setFixedHeight(30)
         cancel_btn.setProperty("btnRole", "ghost")
         cancel_btn.clicked.connect(self.reject)
         btn_row.addWidget(cancel_btn)
 
-        ok_btn = QPushButton("적용")
+        ok_btn = QPushButton(tr(lang, "common_apply"))
         ok_btn.setFixedHeight(30)
         ok_btn.setProperty("btnRole", "primary")
         ok_btn.clicked.connect(self.accept)
         btn_row.addWidget(ok_btn)
         layout.addLayout(btn_row)
-        self.setFixedSize(368, 168)
+        self.setFixedSize(384, 168)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
         combo = qt_key_event_to_combo(event)

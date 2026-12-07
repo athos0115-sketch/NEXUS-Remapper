@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 
 from core.device_registry import DeviceInfo
 from core.events import DeviceType
-from ui.i18n import tr
+from ui.i18n import t, tr
 from ui.theme import repolish
 from ui.widgets import DarkroomSurfaceCard, EmberCoreDot, make_vector_icon
 
@@ -96,7 +96,7 @@ class DeviceItemWidget(QFrame):
         self.edit_alias_btn.setProperty("btnRole", "quiet")
         self.edit_alias_btn.setIcon(make_vector_icon("edit", "--text-secondary", 12))
         self.edit_alias_btn.setIconSize(QSize(12, 12))
-        self.edit_alias_btn.setToolTip("장치 별칭(Alias) 편집")
+        self.edit_alias_btn.setToolTip(tr(lang, "hub_alias_tooltip"))
         self.edit_alias_btn.setFixedSize(22, 22)
         self.edit_alias_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.edit_alias_btn.clicked.connect(self._on_edit_alias)
@@ -180,8 +180,8 @@ class DeviceItemWidget(QFrame):
     def _on_edit_alias(self) -> None:
         new_alias, ok = QInputDialog.getText(
             self,
-            "장치 별칭(Alias) 설정",
-            f"'{self.device.name}' 장치에 표시할 별칭을 입력하세요 (비우면 기본 이름 복원):",
+            tr(self._lang, "hub_alias_title"),
+            t(self._lang, "hub_alias_prompt", name=self.device.name),
             text=self.device.alias or self.device.display_name,
         )
         if ok:
@@ -193,9 +193,8 @@ class DeviceItemWidget(QFrame):
         if not target_protected and self.device.is_primary_safeguard and self.device.protected:
             reply = QMessageBox.warning(
                 self,
-                "주 입력 장치 보호 해제 경고",
-                f"'{self.device.display_name}' 장치는 메인 키보드 안전장치(Primary Safeguard)로 보호 중입니다.\n"
-                "사용으로 전환하면 실수로 입력이 차단될 수 있습니다. 정말 사용하시겠습니까?",
+                tr(self._lang, "hub_safeguard_warn_title"),
+                t(self._lang, "hub_safeguard_warn_body", name=self.device.display_name),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -254,14 +253,14 @@ class DevicePanel(DarkroomSurfaceCard):
         self.title_lbl.setProperty("role", "card-title")
         header.addWidget(self.title_lbl, 1)
 
-        self.all_btn = QPushButton("전체")
+        self.all_btn = QPushButton(tr(self._lang, "hub_all"))
         self.all_btn.setProperty("btnRole", "quiet")
         self.all_btn.setFixedHeight(26)
         self.all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.all_btn.clicked.connect(lambda: self._select_device(""))
         header.addWidget(self.all_btn)
 
-        self.refresh_btn = QPushButton("스캔")
+        self.refresh_btn = QPushButton(tr(self._lang, "hub_scan"))
         self.refresh_btn.setProperty("btnRole", "ghost")
         self.refresh_btn.setFixedHeight(26)
         self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)

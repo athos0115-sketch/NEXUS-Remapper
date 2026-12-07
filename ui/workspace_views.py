@@ -34,7 +34,7 @@ from core.context_watcher import list_running_process_names
 from core.events import InputEvent
 from core.window_orchestrator import LayoutPreset, MonitorInfo
 from ui.device_panel import DevicePanel
-from ui.i18n import LANGUAGE_LABELS, tr
+from ui.i18n import LANGUAGE_LABELS, t, tr
 from ui.theme import repolish
 from ui.widgets import (
     DarkroomSurfaceCard,
@@ -70,7 +70,7 @@ class HardwareHubPage(QWidget):
         self.title_lbl.setProperty("role", "card-title")
         hdr.addWidget(self.title_lbl, 1)
 
-        self.clear_btn = QPushButton("비우기")
+        self.clear_btn = QPushButton(tr("ko", "signal_monitor_clear"))
         self.clear_btn.setProperty("btnRole", "quiet")
         self.clear_btn.setFixedHeight(26)
         self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -128,6 +128,7 @@ class WorkspacePresetsPage(QWidget):
 
     def __init__(self, initial_auto_launch: bool = False) -> None:
         super().__init__()
+        self._lang: str = "ko"
         self._monitors: list[MonitorInfo] = []
         self._presets_by_name: dict[str, LayoutPreset] = {}
         self._current_preset: LayoutPreset | None = None
@@ -156,7 +157,7 @@ class WorkspacePresetsPage(QWidget):
         self.topology_combo.currentIndexChanged.connect(self._on_topo_idx_changed)
         t_top.addWidget(self.topology_combo)
 
-        self.snapshot_btn = QPushButton("스냅샷 저장")
+        self.snapshot_btn = QPushButton(tr(self._lang, "snapshot_btn"))
         self.snapshot_btn.setProperty("btnRole", "primary")
         self.snapshot_btn.setIcon(make_vector_icon("snapshot", "--cta-text", 14))
         self.snapshot_btn.setIconSize(QSize(14, 14))
@@ -187,14 +188,14 @@ class WorkspacePresetsPage(QWidget):
         self.presets_title_lbl.setProperty("role", "card-title")
         l_hdr.addWidget(self.presets_title_lbl, 1)
 
-        self.export_presets_btn = QPushButton("내보내기")
+        self.export_presets_btn = QPushButton(tr(self._lang, "ws_export"))
         self.export_presets_btn.setProperty("btnRole", "quiet")
         self.export_presets_btn.setFixedHeight(26)
         self.export_presets_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_presets_btn.clicked.connect(self.export_presets_requested.emit)
         l_hdr.addWidget(self.export_presets_btn)
 
-        self.import_presets_btn = QPushButton("가져오기")
+        self.import_presets_btn = QPushButton(tr(self._lang, "ws_import"))
         self.import_presets_btn.setProperty("btnRole", "quiet")
         self.import_presets_btn.setFixedHeight(26)
         self.import_presets_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -208,7 +209,7 @@ class WorkspacePresetsPage(QWidget):
         l_layout.addWidget(self.preset_list, 1)
 
         self.auto_launch_chk = SettingToggleRow(
-            text="미실행 앱 자동 실행 후 정렬",
+            text=tr(self._lang, "ws_auto_launch"),
             checked=initial_auto_launch,
             active_color="--filament-orange",
             label_role="secondary",
@@ -218,14 +219,14 @@ class WorkspacePresetsPage(QWidget):
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
-        self.apply_preset_btn = QPushButton("선택 레이아웃 적용")
+        self.apply_preset_btn = QPushButton(tr(self._lang, "ws_apply_btn"))
         self.apply_preset_btn.setProperty("btnRole", "primary")
         self.apply_preset_btn.setFixedHeight(30)
         self.apply_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_preset_btn.clicked.connect(self._emit_apply)
         btn_row.addWidget(self.apply_preset_btn, 1)
 
-        self.del_preset_btn = QPushButton("삭제")
+        self.del_preset_btn = QPushButton(tr(self._lang, "ws_delete_btn"))
         self.del_preset_btn.setProperty("btnRole", "danger")
         self.del_preset_btn.setFixedHeight(30)
         self.del_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -250,7 +251,7 @@ class WorkspacePresetsPage(QWidget):
 
         focus_row = QHBoxLayout()
         focus_row.setSpacing(8)
-        self.focus_lbl = QLabel("정렬 후 최종 포커스 메인 앱:")
+        self.focus_lbl = QLabel(tr(self._lang, "ws_focus_label"))
         self.focus_lbl.setProperty("role", "secondary")
         focus_row.addWidget(self.focus_lbl)
 
@@ -273,6 +274,7 @@ class WorkspacePresetsPage(QWidget):
         root.addWidget(body_split, 1)
 
     def apply_language(self, lang: str) -> None:
+        self._lang = lang
         self.topo_title_lbl.setText(tr(lang, "ws_topo_title"))
         self.snapshot_btn.setText(tr(lang, "snapshot_btn"))
         self.presets_title_lbl.setText(tr(lang, "ws_presets_title"))
@@ -284,6 +286,8 @@ class WorkspacePresetsPage(QWidget):
         self.inspector_title_lbl.setText(tr(lang, "ws_inspector_title"))
         self.focus_lbl.setText(tr(lang, "ws_focus_label"))
         self.preset_detail_view.setPlaceholderText(tr(lang, "ws_detail_placeholder"))
+        if self._presets_by_name:
+            self.refresh_presets(list(self._presets_by_name.values()))
 
     def set_monitors_summary(self, monitors: list[MonitorInfo], fingerprint: str) -> None:
         self._monitors = list(monitors)
@@ -315,8 +319,9 @@ class WorkspacePresetsPage(QWidget):
         restore_row = -1
         for row, preset in enumerate(presets):
             focus_tag = f" · Focus:{preset.focus_process}" if preset.focus_process else ""
+            win_count = t(self._lang, "ws_window_count", count=len(preset.placements))
             item = QListWidgetItem(
-                f"{preset.name} ({len(preset.placements)}창 · {preset.environment_label}{focus_tag})"
+                f"{preset.name} ({win_count} · {preset.environment_label}{focus_tag})"
             )
             item.setData(Qt.ItemDataRole.UserRole, preset.name)
             self.preset_list.addItem(item)
@@ -439,21 +444,21 @@ class MappingLayerPage(QWidget):
 
         crud_row = QHBoxLayout()
         crud_row.setSpacing(6)
-        self.add_layer_btn = QPushButton("+ 새 레이어")
+        self.add_layer_btn = QPushButton(tr(self._lang, "layer_add"))
         self.add_layer_btn.setProperty("btnRole", "primary")
         self.add_layer_btn.setFixedHeight(30)
         self.add_layer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_layer_btn.clicked.connect(self._on_add_layer)
         crud_row.addWidget(self.add_layer_btn, 1)
 
-        self.rename_layer_btn = QPushButton("이름 변경")
+        self.rename_layer_btn = QPushButton(tr(self._lang, "layer_rename"))
         self.rename_layer_btn.setProperty("btnRole", "ghost")
         self.rename_layer_btn.setFixedHeight(30)
         self.rename_layer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.rename_layer_btn.clicked.connect(self._on_rename_layer)
         crud_row.addWidget(self.rename_layer_btn)
 
-        self.del_layer_btn = QPushButton("삭제")
+        self.del_layer_btn = QPushButton(tr(self._lang, "layer_delete"))
         self.del_layer_btn.setProperty("btnRole", "danger")
         self.del_layer_btn.setFixedHeight(30)
         self.del_layer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -463,14 +468,14 @@ class MappingLayerPage(QWidget):
 
         io_row = QHBoxLayout()
         io_row.setSpacing(6)
-        self.export_layer_btn = QPushButton("레이어 내보내기")
+        self.export_layer_btn = QPushButton(tr(self._lang, "layer_export"))
         self.export_layer_btn.setProperty("btnRole", "quiet")
         self.export_layer_btn.setFixedHeight(26)
         self.export_layer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_layer_btn.clicked.connect(self._on_export_layer)
         io_row.addWidget(self.export_layer_btn, 1)
 
-        self.import_layer_btn = QPushButton("레이어 불러오기")
+        self.import_layer_btn = QPushButton(tr(self._lang, "layer_import"))
         self.import_layer_btn.setProperty("btnRole", "quiet")
         self.import_layer_btn.setFixedHeight(26)
         self.import_layer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -516,7 +521,7 @@ class MappingLayerPage(QWidget):
 
         bound_col = QVBoxLayout()
         bound_col.setSpacing(6)
-        self.bound_lbl = QLabel("바인딩된 프로세스 (.exe)")
+        self.bound_lbl = QLabel(tr(self._lang, "layer_bound_label"))
         self.bound_lbl.setProperty("role", "body")
         bound_col.addWidget(self.bound_lbl)
 
@@ -530,14 +535,14 @@ class MappingLayerPage(QWidget):
         self.manual_exe_edit.setPlaceholderText("Revit.exe, acad.exe")
         manual_row.addWidget(self.manual_exe_edit, 1)
 
-        self.add_exe_btn = QPushButton("추가")
+        self.add_exe_btn = QPushButton(tr(self._lang, "layer_add_exe"))
         self.add_exe_btn.setProperty("btnRole", "ghost")
         self.add_exe_btn.setFixedHeight(28)
         self.add_exe_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_exe_btn.clicked.connect(self._on_add_manual_exe)
         manual_row.addWidget(self.add_exe_btn)
 
-        self.rem_exe_btn = QPushButton("해제")
+        self.rem_exe_btn = QPushButton(tr(self._lang, "layer_rem_exe"))
         self.rem_exe_btn.setProperty("btnRole", "danger")
         self.rem_exe_btn.setFixedHeight(28)
         self.rem_exe_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -549,11 +554,11 @@ class MappingLayerPage(QWidget):
         run_col = QVBoxLayout()
         run_col.setSpacing(6)
         run_hdr = QHBoxLayout()
-        self.run_lbl = QLabel("실행 중인 프로세스")
+        self.run_lbl = QLabel(tr(self._lang, "layer_running_label"))
         self.run_lbl.setProperty("role", "body")
         run_hdr.addWidget(self.run_lbl, 1)
 
-        self.refresh_proc_btn = QPushButton("새로고침")
+        self.refresh_proc_btn = QPushButton(tr(self._lang, "layer_refresh_proc"))
         self.refresh_proc_btn.setProperty("btnRole", "quiet")
         self.refresh_proc_btn.setFixedHeight(24)
         self.refresh_proc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -565,7 +570,7 @@ class MappingLayerPage(QWidget):
         self.running_proc_list.itemDoubleClicked.connect(lambda _i: self._on_bind_running_exe())
         run_col.addWidget(self.running_proc_list, 1)
 
-        self.bind_btn = QPushButton("← 선택 프로세스 바인딩")
+        self.bind_btn = QPushButton(tr(self._lang, "layer_bind_btn"))
         self.bind_btn.setProperty("btnRole", "primary")
         self.bind_btn.setFixedHeight(28)
         self.bind_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -671,7 +676,9 @@ class MappingLayerPage(QWidget):
         if is_process:
             self.bind_hint_lbl.setText(tr(self._lang, "layer_bind_hint_process"))
             self.bind_hint_lbl.setProperty("pillState", "gold")
-            self.manual_exe_edit.setPlaceholderText("Revit.exe (단일 .exe)")
+            self.manual_exe_edit.setPlaceholderText(
+                tr(self._lang, "layer_exe_single_placeholder")
+            )
         else:
             self.bind_hint_lbl.setText(tr(self._lang, "layer_bind_hint"))
             self.bind_hint_lbl.setProperty("pillState", "")
@@ -701,11 +708,16 @@ class MappingLayerPage(QWidget):
         old_name = self.selected_layer_name()
         if not old_name or old_name == "default":
             QMessageBox.information(
-                self, "안내", "`default` 기본 레이어는 이름을 변경할 수 없습니다."
+                self,
+                tr(self._lang, "common_info"),
+                tr(self._lang, "layer_default_rename_blocked"),
             )
             return
         new_name, ok = QInputDialog.getText(
-            self, "레이어 이름 변경", "새 레이어 이름:", text=old_name
+            self,
+            tr(self._lang, "layer_rename_title"),
+            tr(self._lang, "layer_rename_prompt"),
+            text=old_name,
         )
         if ok and new_name.strip() and new_name.strip() != old_name:
             self.layer_renamed.emit(old_name, new_name.strip())
@@ -714,13 +726,15 @@ class MappingLayerPage(QWidget):
         name = self.selected_layer_name()
         if not name or name == "default":
             QMessageBox.information(
-                self, "안내", "`default` 기본 레이어는 삭제할 수 없습니다."
+                self,
+                tr(self._lang, "common_info"),
+                tr(self._lang, "layer_default_delete_blocked"),
             )
             return
         reply = QMessageBox.question(
             self,
-            "레이어 삭제",
-            f"'{name}' 레이어와 해당 레이어에 소속된 매핑 카드를 삭제하시겠습니까?",
+            tr(self._lang, "layer_delete_title"),
+            t(self._lang, "layer_delete_confirm", name=name),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

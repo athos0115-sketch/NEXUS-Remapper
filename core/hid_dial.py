@@ -161,6 +161,11 @@ CONSUMER_USAGE_TABLE: dict[int, tuple[EventType, int, int | None]] = {
 # 릴리즈([02 00 00]) 수신 시 직전 버튼 누름에 대응해 DIAL_RELEASE를 발생시킬 Usage 집합
 _PRESS_USAGES: frozenset[int] = frozenset({0x00E2, 0x00B5, 0x00B6, 0x00B7, 0x00CD})
 
+# OS hidserv 등이 Consumer Control HID 대신 LLKHF_INJECTED로 주입할 수 있는 볼륨/미디어 VK 집합
+CONSUMER_SUPPRESSIBLE_VKS: frozenset[int] = frozenset(
+    int(entry[2]) for entry in CONSUMER_USAGE_TABLE.values() if entry[2] is not None
+)
+
 
 @dataclass(frozen=True)
 class ParsedHidResult:

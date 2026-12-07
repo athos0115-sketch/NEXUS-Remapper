@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
 
-from core.events import InputEvent
+from core.events import NEXUS_INJECTED_EXTRA_INFO, InputEvent
 
 try:
     import pyperclip  # type: ignore[import-not-found]
@@ -642,7 +642,7 @@ class ActionExecutor:
                     wScan=scan,
                     dwFlags=flags,
                     time=0,
-                    dwExtraInfo=0,
+                    dwExtraInfo=NEXUS_INJECTED_EXTRA_INFO,
                 )
             ),
         )
@@ -659,7 +659,7 @@ class ActionExecutor:
                     wScan=ord(char),
                     dwFlags=flags,
                     time=0,
-                    dwExtraInfo=0,
+                    dwExtraInfo=NEXUS_INJECTED_EXTRA_INFO,
                 )
             ),
         )
@@ -679,7 +679,7 @@ class ActionExecutor:
                     mouseData=unsigned_delta,
                     dwFlags=flag,
                     time=0,
-                    dwExtraInfo=0,
+                    dwExtraInfo=NEXUS_INJECTED_EXTRA_INFO,
                 )
             ),
         )

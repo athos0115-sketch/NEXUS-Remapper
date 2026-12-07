@@ -19,6 +19,7 @@ from core.actions import ActionSpec, ActionType
 from core.config_manager import get_app_base_dir, get_config_path  # noqa: F401
 from core.context_watcher import DEFAULT_PROCESS_PROFILES
 from core.events import InputEvent, normalize_binding_event_type
+from core.hid_dial import CONSUMER_USAGE_TABLE
 
 
 WINDOWS_RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -691,6 +692,51 @@ class ConfigStore:
                 if m.profile == target_prof and m.layer == target_layer:
                     return m
         return None
+
+    def get_suppressed_consumer_vks(
+        self,
+        active_profile: str,
+        active_layer: str,
+        active_device_ids: set[str],
+    ) -> set[int]:
+        """현재 `(active_profile, active_layer)`에서 실제 매핑이 걸린 Consumer VK 집합을 반환한다."""
+        if not active_device_ids:
+            return set()
+
+        suppressed: set[int] = set()
+        checked_keys: set[tuple[str, str, int]] = set()
+        for rule in self.mappings:
+            if (
+                not rule.enabled
+                or rule.device_id not in active_device_ids
+                or not isinstance(rule.code, int)
+            ):
+                continue
+            entry = CONSUMER_USAGE_TABLE.get(rule.code)
+            if entry is None or entry[2] is None:
+                continue
+
+            norm_type = normalize_binding_event_type(rule.event_type)
+            probe_key = (rule.device_id, norm_type, rule.code)
+            if probe_key in checked_keys:
+                continue
+            checked_keys.add(probe_key)
+
+            probe_ev = InputEvent(
+                device_id=rule.device_id,
+                event_type=rule.event_type,
+                code=rule.code,
+            )
+            matched = self.find_matching_rule(
+                probe_ev, active_profile=active_profile, active_layer=active_layer
+            )
+            if (
+                matched is not None
+                and matched.enabled
+                and matched.action.type_name != ActionType.NONE.value
+            ):
+                suppressed.add(int(entry[2]))
+        return suppressed
 
     def export_mappings_to_file(
         self,

@@ -46,10 +46,10 @@ from core.context_watcher import (
 )
 from core.device_registry import DeviceInfo, DeviceRegistry, DeviceScanDiff
 from core.engine_manager import EngineManager, EngineMode
-from core.events import InputEvent
+from core.events import DeviceType, InputEvent
 from core.window_orchestrator import AUTO_PROFILE_KEY, WindowOrchestrator
 from ui.device_panel import DevicePanel
-from ui.i18n import tr
+from ui.i18n import t, tr
 from ui.mapping_cards import MappingCardsPanel
 from ui.theme import (
     apply_win11_dark_titlebar,
@@ -175,7 +175,7 @@ class MainWindow(QMainWindow):
         nav_rail.setProperty("surfaceRole", "sidebar")
         nav_rail.setFixedWidth(220)
         nav_layout = QVBoxLayout(nav_rail)
-        nav_layout.setContentsMargins(14, 18, 14, 14)
+        nav_layout.setContentsMargins(10, 18, 10, 14)
         nav_layout.setSpacing(6)
 
         brand_row = QHBoxLayout()
@@ -209,11 +209,11 @@ class MainWindow(QMainWindow):
         ri_layout.setContentsMargins(10, 10, 10, 10)
         ri_layout.setSpacing(8)
 
-        self.panic_rail_lbl = QLabel("비상 탈출: ESC + F12")
+        self.panic_rail_lbl = QLabel(tr(self._language, "panic_short"))
         self.panic_rail_lbl.setProperty("role", "error")
         ri_layout.addWidget(self.panic_rail_lbl)
 
-        self.hide_tray_btn = QPushButton("트레이로 숨기기")
+        self.hide_tray_btn = QPushButton(tr(self._language, "hide_to_tray"))
         self.hide_tray_btn.setProperty("btnRole", "ghost")
         self.hide_tray_btn.setFixedHeight(28)
         self.hide_tray_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -468,7 +468,7 @@ class MainWindow(QMainWindow):
         show_act.triggered.connect(self._restore_from_tray)
         menu.addAction(show_act)
 
-        status_act = QAction("현재 엔진/프로파일 상태: 초기화 중", self)
+        status_act = QAction(tr(self._language, "tray_status_init"), self)
         status_act.setEnabled(False)
         menu.addAction(status_act)
 
@@ -504,7 +504,9 @@ class MainWindow(QMainWindow):
             f"Layer:{self.executor.active_layer}"
         )
         if self._tray_status_action is not None:
-            self._tray_status_action.setText(f"상태: {status_summary}")
+            self._tray_status_action.setText(
+                t(self._language, "tray_status_prefix", summary=status_summary)
+            )
         if self._tray_icon is not None:
             self._tray_icon.setToolTip(f"NEXUS Remapper | {status_summary}")
 
@@ -544,7 +546,26 @@ class MainWindow(QMainWindow):
         else:
             self.evaluate_process_layer_state()
 
-        self.append_log(f"NEXUS 커맨드 센터 초기화 완료 | {self.engine_manager.status_badge}")
+        self._sync_active_suppressed_vks()
+        self.append_log(
+            t(self._language, "log_init_done", badge=self.engine_manager.status_badge)
+        )
+
+    def _sync_active_suppressed_vks(self) -> None:
+        """현재 활성 프로파일/레이어에 실제 매핑된 Consumer HID 볼륨·미디어 VK만 동기 차단 목록에 반영한다."""
+        active_dial_ids = {
+            d.device_id
+            for d in self.registry.get_all_devices(connected_only=True)
+            if not d.protected
+            and d.is_registered
+            and (d.usage_page == 0x0C or d.device_type == DeviceType.HID_DIAL)
+        }
+        suppressed = self.config_store.get_suppressed_consumer_vks(
+            active_profile=self._active_profile,
+            active_layer=self.executor.active_layer,
+            active_device_ids=active_dial_ids,
+        )
+        self.engine_manager.set_active_suppressed_vks(suppressed)
 
     def _sync_layers_everywhere(self) -> None:
         layers = self.config_store.list_layers()
@@ -586,7 +607,7 @@ class MainWindow(QMainWindow):
             self.active_layer_lbl.setText(f"LAYER: {chosen_layer}")
             self._update_tray_status()
         self.append_log(
-            f"[PROCESS LAYER] 충돌 선택 적용 ➔ '{chosen_layer}'",
+            t(self._language, "log_conflict_applied", layer=chosen_layer),
             tone="gold",
         )
 
@@ -651,7 +672,7 @@ class MainWindow(QMainWindow):
         dlg.raise_()
         dlg.activateWindow()
         self.append_log(
-            f"[PROCESS LAYER] 동시 실행 충돌 감지 ({', '.join(candidates)}) — 선택 팝업 표시",
+            t(self._language, "log_conflict_detected", layers=", ".join(candidates)),
             tone="orange",
         )
         return candidates
@@ -729,7 +750,12 @@ class MainWindow(QMainWindow):
         else:
             self.mapping_panel.flash_matching_event(event)
             self._set_ticker(
-                f"[INPUT] {event.device_name} | {event.event_type_str} (미매핑)",
+                t(
+                    self._language,
+                    "ticker_input_unmapped",
+                    device=event.device_name,
+                    event=event.event_type_str,
+                ),
                 tone="muted",
             )
 
@@ -762,6 +788,7 @@ class MainWindow(QMainWindow):
             return
         self.config_store.upsert_mapping(rule)
         self._save_all_config()
+        self._sync_active_suppressed_vks()
         self.append_log(
             f"[LISTEN CAPTURE] {device.display_name} | {rule.event_type} (code={event.code})",
             tone="gold",
@@ -794,9 +821,16 @@ class MainWindow(QMainWindow):
             if target_layer != self.executor.active_layer:
                 self.executor.shift_layer(target_layer, mode="set")
 
+        self._sync_active_suppressed_vks()
         self._update_tray_status()
         self._set_ticker(
-            f"[CONTEXT] {self._active_process} (프로파일:{ctx.matched_profile} · 레이어:{self.executor.active_layer})",
+            t(
+                self._language,
+                "ticker_context",
+                process=self._active_process,
+                profile=ctx.matched_profile,
+                layer=self.executor.active_layer,
+            ),
             tone="gold",
         )
 
@@ -805,22 +839,30 @@ class MainWindow(QMainWindow):
         all_devices = self.registry.get_all_devices()
         self.device_panel.refresh_devices(all_devices)
         self.mapping_panel.set_available_devices(all_devices)
+        self._sync_active_suppressed_vks()
         if diff.added or diff.removed:
             self.append_log(
-                f"[HOT-PLUG] +{len(diff.added)} / -{len(diff.removed)} (연결={diff.connected_count})",
+                t(
+                    self._language,
+                    "log_hotplug",
+                    added=len(diff.added),
+                    removed=len(diff.removed),
+                    connected=diff.connected_count,
+                ),
                 tone="orange",
             )
 
     @pyqtSlot(object, str)
     def _on_engine_mode_changed(self, mode: EngineMode, reason: str) -> None:
         self._update_engine_badge(mode, reason)
+        self._sync_active_suppressed_vks()
         self.append_log(f"[ENGINE] {self.engine_manager.status_badge} {reason}")
 
     @pyqtSlot()
     def _on_panic_triggered(self) -> None:
         self._update_engine_badge(EngineMode.STOPPED, "Panic Exit (ESC+F12)")
         self.append_log(
-            "[PANIC EXIT] ESC + F12 감지 ➔ 모든 훅 및 엔진 즉시 해제",
+            tr(self._language, "log_panic_exit"),
             tone="red",
         )
         self.force_quit()
@@ -833,13 +875,13 @@ class MainWindow(QMainWindow):
             if not self.registry.is_listening:
                 self.registry.begin_listen()
                 self.append_log(
-                    "[LISTEN MODE] 활성화 — 보조 키패드나 다이얼을 조작하세요.",
+                    tr(self._language, "log_listen_on"),
                     tone="gold",
                 )
         else:
             if self.registry.is_listening:
                 self.registry.end_listen()
-                self.append_log("[LISTEN MODE] 종료", tone="muted")
+                self.append_log(tr(self._language, "log_listen_off"), tone="muted")
 
     @pyqtSlot()
     def _on_refresh_devices(self) -> None:
@@ -847,7 +889,10 @@ class MainWindow(QMainWindow):
         all_devices = self.registry.get_all_devices()
         self.device_panel.refresh_devices(all_devices)
         self.mapping_panel.set_available_devices(all_devices)
-        self.append_log(f"[SCAN] 장치 재스캔 완료 (연결={diff.connected_count})")
+        self._sync_active_suppressed_vks()
+        self.append_log(
+            t(self._language, "log_scan_done", connected=diff.connected_count)
+        )
 
     @pyqtSlot(str)
     def _on_device_selected(self, device_id: str) -> None:
@@ -872,7 +917,7 @@ class MainWindow(QMainWindow):
             self.mapping_panel.set_available_devices(all_devices)
             self._save_all_config()
             self.append_log(
-                f"[ALIAS] {device_id} ➔ '{alias or '(기본 이름)'}'",
+                f"[ALIAS] {device_id} ➔ '{alias or tr(self._language, 'common_default_name')}'",
                 tone="gold",
             )
 
@@ -886,14 +931,19 @@ class MainWindow(QMainWindow):
                 self.registry.set_protected(device_id, False, force=True)
                 self.registry.register_device(device_id)
         except PermissionError as exc:
-            QMessageBox.warning(self, "장치 보호 오류", str(exc))
+            QMessageBox.warning(self, tr(self._language, "dlg_protection_err"), str(exc))
             return
         all_devices = self.registry.get_all_devices()
         self.device_panel.refresh_devices(all_devices)
         self.mapping_panel.set_available_devices(all_devices)
+        self._sync_active_suppressed_vks()
         self._save_all_config()
+        state_lbl = tr(
+            self._language,
+            "log_safeguard_protected" if protected else "log_safeguard_active",
+        )
         self.append_log(
-            f"[SAFEGUARD] {device_id} ➔ {'PROTECTED (미사용)' if protected else 'ACTIVE (사용 중)'}",
+            f"[SAFEGUARD] {device_id} ➔ {state_lbl}",
             tone="orange" if protected else "gold",
         )
 
@@ -907,12 +957,12 @@ class MainWindow(QMainWindow):
         try:
             self.config_store.create_layer(name, trigger_mode=trigger_mode)
         except ValueError as exc:
-            QMessageBox.warning(self, "레이어 생성 오류", str(exc))
+            QMessageBox.warning(self, tr(self._language, "dlg_layer_create_err"), str(exc))
             return
         self._sync_layers_everywhere()
         self._save_all_config()
         self.append_log(
-            f"[LAYER] 새 레이어 생성 ➔ '{name}' ({trigger_mode})",
+            t(self._language, "log_layer_created", name=name, mode=trigger_mode),
             tone="gold",
         )
 
@@ -921,7 +971,7 @@ class MainWindow(QMainWindow):
         try:
             changed = self.config_store.set_layer_trigger_mode(layer_name, trigger_mode)
         except ValueError as exc:
-            QMessageBox.warning(self, "레이어 모드 변경 오류", str(exc))
+            QMessageBox.warning(self, tr(self._language, "dlg_layer_mode_err"), str(exc))
             self._sync_layers_everywhere()
             return
         self._sync_layers_everywhere()
@@ -936,7 +986,11 @@ class MainWindow(QMainWindow):
     @pyqtSlot(str, str)
     def _on_rename_layer(self, old_name: str, new_name: str) -> None:
         if not self.config_store.rename_layer(old_name, new_name):
-            QMessageBox.warning(self, "이름 변경 실패", "중복되거나 유효하지 않은 이름입니다.")
+            QMessageBox.warning(
+                self,
+                tr(self._language, "dlg_rename_err_title"),
+                tr(self._language, "dlg_rename_err_body"),
+            )
             return
         if self._active_process_layer_override == old_name:
             self._active_process_layer_override = new_name
@@ -946,7 +1000,10 @@ class MainWindow(QMainWindow):
             self.executor.shift_layer(new_name, mode="set")
         self._save_all_config()
         self.evaluate_process_layer_state()
-        self.append_log(f"[LAYER] 이름 변경 ➔ '{old_name}' → '{new_name}'", tone="gold")
+        self.append_log(
+            t(self._language, "log_layer_renamed", old=old_name, new=new_name),
+            tone="gold",
+        )
 
     @pyqtSlot(str)
     def _on_delete_layer(self, name: str) -> None:
@@ -960,14 +1017,14 @@ class MainWindow(QMainWindow):
             self.executor.shift_layer("default", mode="set")
         self._save_all_config()
         self.evaluate_process_layer_state()
-        self.append_log(f"[LAYER] 레이어 삭제 완료 ➔ '{name}'", tone="red")
+        self.append_log(t(self._language, "log_layer_deleted", name=name), tone="red")
 
     @pyqtSlot(str, list)
     def _on_layer_processes_updated(self, layer_name: str, processes: list[str]) -> None:
         try:
             changed = self.config_store.set_layer_processes(layer_name, processes)
         except ValueError as exc:
-            QMessageBox.warning(self, "프로세스 바인딩 오류", str(exc))
+            QMessageBox.warning(self, tr(self._language, "dlg_process_bind_err"), str(exc))
             self._sync_layers_everywhere()
             return
         if changed:
@@ -975,7 +1032,7 @@ class MainWindow(QMainWindow):
             self._save_all_config()
             self.evaluate_process_layer_state()
             self.append_log(
-                f"[LAYER BIND] '{layer_name}' ➔ {', '.join(processes) or '없음'}",
+                f"[LAYER BIND] '{layer_name}' ➔ {', '.join(processes) or tr(self._language, 'common_none')}",
                 tone="gold",
             )
 
@@ -983,19 +1040,25 @@ class MainWindow(QMainWindow):
     def _on_rule_upserted(self, rule: MappingRule) -> None:
         self.config_store.upsert_mapping(rule)
         self._save_all_config()
+        self._sync_active_suppressed_vks()
 
     @pyqtSlot(str)
     def _on_rule_deleted(self, rule_id: str) -> None:
         self.config_store.remove_mapping(rule_id)
         self._save_all_config()
-        self.append_log(f"[MAPPING] 매핑 카드 삭제 완료 (id={rule_id})", tone="muted")
+        self._sync_active_suppressed_vks()
+        self.append_log(
+            t(self._language, "log_rule_deleted", rule_id=rule_id),
+            tone="muted",
+        )
 
     @pyqtSlot(list)
     def _on_rules_cleared(self, rule_ids: list[str]) -> None:
         removed = self.config_store.remove_mappings(rule_ids)
         self._save_all_config()
+        self._sync_active_suppressed_vks()
         self.append_log(
-            f"[MAPPING] 선택 범위 매핑 목록 초기화 완료 ({removed}개 삭제)",
+            t(self._language, "log_rules_cleared", count=removed),
             tone="orange",
         )
 
@@ -1013,23 +1076,24 @@ class MainWindow(QMainWindow):
         if not self._matrix_layer_user_pinned and self.page_stack.currentIndex() != 3:
             self.mapping_panel.set_active_layer(layer)
         self.active_layer_lbl.setText(f"LAYER: {layer}")
+        self._sync_active_suppressed_vks()
         self._save_all_config()
         self._update_tray_status()
-        self.append_log(f"[LAYER] 활성 레이어 전환 ➔ {layer}", tone="gold")
+        self.append_log(t(self._language, "log_layer_switched", layer=layer), tone="gold")
 
     @pyqtSlot(str)
     def _on_topology_key_changed(self, key: str) -> None:
         self.orchestrator.select_profile_mode(key or AUTO_PROFILE_KEY)
         self._refresh_topology_dropdown()
         self._save_all_config()
-        self.append_log(f"[TOPOLOGY] 모니터 환경 모드 ➔ {key}", tone="gold")
+        self.append_log(t(self._language, "log_topology_changed", key=key), tone="gold")
 
     def _on_capture_snapshot(self) -> None:
         default_name = f"Preset_{len(self.orchestrator.list_presets()) + 1}"
         name, ok = QInputDialog.getText(
             self,
-            "창 배치 스냅샷 저장",
-            "저장할 레이아웃 프리셋 이름을 입력하세요:",
+            tr(self._language, "dlg_snapshot_title"),
+            tr(self._language, "dlg_snapshot_prompt"),
             text=default_name,
         )
         if not ok or not name.strip():
@@ -1039,7 +1103,13 @@ class MainWindow(QMainWindow):
         self._refresh_preset_list()
         self._save_all_config()
         self.append_log(
-            f"[SNAPSHOT] '{preset.name}' 저장 ({len(preset.placements)}개 창, {preset.topology_fingerprint})",
+            t(
+                self._language,
+                "log_snapshot_saved",
+                name=preset.name,
+                count=len(preset.placements),
+                fingerprint=preset.topology_fingerprint,
+            ),
             tone="gold",
         )
 
@@ -1052,8 +1122,14 @@ class MainWindow(QMainWindow):
     def _on_apply_preset_by_name(self, preset_name: str, auto_launch: bool) -> None:
         res = self.orchestrator.apply_preset(preset_name, auto_launch=auto_launch)
         self.append_log(
-            f"[LAYOUT] '{preset_name}' 적용 ➔ 이동 {res.moved_count}, 실행 {res.launched_count}, "
-            f"건너뜀 {len(res.skipped_processes)}",
+            t(
+                self._language,
+                "log_layout_applied",
+                name=preset_name,
+                moved=res.moved_count,
+                launched=res.launched_count,
+                skipped=len(res.skipped_processes),
+            ),
             tone="gold",
         )
 
@@ -1062,7 +1138,10 @@ class MainWindow(QMainWindow):
         self.orchestrator.delete_preset(preset_name)
         self._refresh_preset_list()
         self._save_all_config()
-        self.append_log(f"[LAYOUT] '{preset_name}' 삭제 완료", tone="muted")
+        self.append_log(
+            t(self._language, "log_layout_deleted", name=preset_name),
+            tone="muted",
+        )
 
     @pyqtSlot(str, str)
     def _on_preset_focus_changed(self, preset_name: str, focus_process: str) -> None:
@@ -1089,7 +1168,7 @@ class MainWindow(QMainWindow):
         self.orchestrator.compensate_dwm_frame = checked
         self._save_all_config()
         self.append_log(
-            f"[DWM] 창 투명 테두리 보정 ➔ {'ON' if checked else 'OFF'}",
+            t(self._language, "log_dwm_toggled", state="ON" if checked else "OFF"),
             tone="gold" if checked else "muted",
         )
 
@@ -1147,6 +1226,17 @@ class MainWindow(QMainWindow):
         self.mapping_panel.apply_language(self._language)
         self.settings_page.apply_language(self._language)
         self.readme_page.apply_language(self._language)
+        self._update_tray_status()
+        self._set_ticker(
+            t(
+                self._language,
+                "ticker_context",
+                process=self._active_process,
+                profile=self._active_profile,
+                layer=self.executor.active_layer,
+            ),
+            tone="gold",
+        )
 
     def backup_full_config(self, file_path: Path) -> None:
         """전체 `config.json` 설정을 지정 경로로 백업한다."""
@@ -1158,7 +1248,7 @@ class MainWindow(QMainWindow):
         self.config_store.data["topology_labels"] = labels
         self.config_store.backup_to_file(file_path)
         self.append_log(
-            f"[BACKUP] 전체 설정 백업 완료 ➔ {file_path.name}",
+            t(self._language, "log_backup_done", filename=file_path.name),
             tone="gold",
         )
 
@@ -1180,7 +1270,7 @@ class MainWindow(QMainWindow):
         self._language = str(settings.get("language", "ko"))
         self._sync_initial_state()
         self.append_log(
-            f"[RESTORE] 전체 설정 복원 완료 ➔ {file_path.name}",
+            t(self._language, "log_restore_done", filename=file_path.name),
             tone="gold",
         )
 
@@ -1195,10 +1285,14 @@ class MainWindow(QMainWindow):
         minimized = bool(self.config_store.settings.get("start_minimized", False))
         try:
             cmd = set_windows_startup(checked, minimized=minimized)
-            msg = f"등록 ({cmd})" if checked else "해제"
-            self.append_log(f"[STARTUP] Windows 자동 실행 {msg}", tone="gold")
+            log_msg = (
+                t(self._language, "log_startup_enabled", cmd=cmd)
+                if checked
+                else tr(self._language, "log_startup_disabled")
+            )
+            self.append_log(log_msg, tone="gold")
         except OSError as exc:
-            QMessageBox.warning(self, "시작 프로그램 설정 오류", str(exc))
+            QMessageBox.warning(self, tr(self._language, "dlg_startup_err"), str(exc))
         self._save_all_config()
 
     @pyqtSlot(bool)
@@ -1215,9 +1309,7 @@ class MainWindow(QMainWindow):
     def _on_bypass_toggled(self, checked: bool) -> None:
         self.set_bypass(checked, persist=True)
         self.append_log(
-            "[BYPASS] 리매핑 일시 정지 활성화 (원본 입력 통과)"
-            if checked
-            else "[BYPASS] 리매핑 재개",
+            tr(self._language, "log_bypass_on" if checked else "log_bypass_off"),
             tone="orange" if checked else "gold",
         )
 
@@ -1225,30 +1317,39 @@ class MainWindow(QMainWindow):
     def _on_language_changed(self, lang: str) -> None:
         self.apply_language(lang)
         self._save_all_config()
-        self.append_log(f"[I18N] UI 언어 전환 ➔ {lang}", tone="gold")
+        self.append_log(
+            t(self._language, "log_lang_changed", lang=lang),
+            tone="gold",
+        )
 
     @pyqtSlot()
     def _on_backup_config_dialog(self) -> None:
         path_str, _ = QFileDialog.getSaveFileName(
-            self, "전체 설정 백업", "nexus_config_backup.json", "JSON Files (*.json)"
+            self,
+            tr(self._language, "dlg_backup_title"),
+            "nexus_config_backup.json",
+            "JSON Files (*.json)",
         )
         if path_str:
             try:
                 self.backup_full_config(Path(path_str))
             except Exception as exc:
-                QMessageBox.warning(self, "백업 실패", str(exc))
+                QMessageBox.warning(self, tr(self._language, "dlg_backup_err"), str(exc))
 
     @pyqtSlot()
     def _on_restore_config_dialog(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
-            self, "전체 설정 복원", "", "JSON Files (*.json)"
+            self,
+            tr(self._language, "dlg_restore_title"),
+            "",
+            "JSON Files (*.json)",
         )
         if not path_str:
             return
         reply = QMessageBox.question(
             self,
-            "전체 설정 복원",
-            "선택한 백업 파일로 현재 config.json 전체를 덮어쓰시겠습니까?",
+            tr(self._language, "dlg_restore_title"),
+            tr(self._language, "dlg_restore_confirm"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1257,7 +1358,7 @@ class MainWindow(QMainWindow):
         try:
             self.restore_full_config(Path(path_str))
         except Exception as exc:
-            QMessageBox.warning(self, "복원 실패", str(exc))
+            QMessageBox.warning(self, tr(self._language, "dlg_restore_err"), str(exc))
 
     @pyqtSlot()
     def _on_open_config_folder(self) -> None:
@@ -1269,7 +1370,7 @@ class MainWindow(QMainWindow):
     def _on_save_now(self) -> None:
         self._save_all_config()
         self.append_log(
-            f"[CONFIG] 저장 완료 ➔ {self.config_store.config_path}",
+            t(self._language, "log_config_saved", path=self.config_store.config_path),
             tone="gold",
         )
 
@@ -1279,7 +1380,12 @@ class MainWindow(QMainWindow):
             devices_snapshot=self.registry.export_devices(registered_only=True),
         )
         self.append_log(
-            f"[EXPORT] 매핑 매트릭스 {count}건 저장 완료 ➔ {file_path.name}",
+            t(
+                self._language,
+                "log_export_matrix",
+                count=count,
+                filename=file_path.name,
+            ),
             tone="gold",
         )
         return count
@@ -1295,9 +1401,16 @@ class MainWindow(QMainWindow):
             self.device_panel.refresh_devices(all_devices)
             self.mapping_panel.set_available_devices(all_devices)
         self.mapping_panel.load_rules(self.config_store.mappings)
+        self._sync_active_suppressed_vks()
         self._save_all_config()
         self.append_log(
-            f"[IMPORT] 매핑 매트릭스 {count}건 불러오기({mode}) ➔ 총 {len(self.config_store.mappings)}건",
+            t(
+                self._language,
+                "log_import_matrix",
+                count=count,
+                mode=mode,
+                total=len(self.config_store.mappings),
+            ),
             tone="gold",
         )
         return count
@@ -1305,7 +1418,12 @@ class MainWindow(QMainWindow):
     def export_workspace_presets(self, file_path: Path) -> int:
         count = self.orchestrator.export_presets_to_file(file_path)
         self.append_log(
-            f"[EXPORT] 창 배치 프리셋 {count}건 저장 완료 ➔ {file_path.name}",
+            t(
+                self._language,
+                "log_export_presets",
+                count=count,
+                filename=file_path.name,
+            ),
             tone="gold",
         )
         return count
@@ -1316,7 +1434,7 @@ class MainWindow(QMainWindow):
         self._refresh_preset_list()
         self._save_all_config()
         self.append_log(
-            f"[IMPORT] 창 배치 프리셋 {count}건 불러오기({mode}) 완료",
+            t(self._language, "log_import_presets", count=count, mode=mode),
             tone="gold",
         )
         return count
@@ -1324,7 +1442,13 @@ class MainWindow(QMainWindow):
     def export_single_layer(self, layer_name: str, file_path: Path) -> int:
         count = self.config_store.export_layer_to_file(layer_name, file_path)
         self.append_log(
-            f"[EXPORT] 레이어 '{layer_name}' ({count}건) 저장 완료 ➔ {file_path.name}",
+            t(
+                self._language,
+                "log_export_layer",
+                layer=layer_name,
+                count=count,
+                filename=file_path.name,
+            ),
             tone="gold",
         )
         return count
@@ -1333,9 +1457,16 @@ class MainWindow(QMainWindow):
         layer_name, count = self.config_store.import_layer_from_file(file_path, mode=mode)
         self._sync_layers_everywhere()
         self.mapping_panel.load_rules(self.config_store.mappings)
+        self._sync_active_suppressed_vks()
         self._save_all_config()
         self.append_log(
-            f"[IMPORT] 레이어 '{layer_name}' ({count}건) 불러오기({mode}) 완료",
+            t(
+                self._language,
+                "log_import_layer",
+                layer=layer_name,
+                count=count,
+                mode=mode,
+            ),
             tone="gold",
         )
         return layer_name, count
@@ -1343,10 +1474,16 @@ class MainWindow(QMainWindow):
     def _ask_import_mode(self, title: str) -> str | None:
         box = QMessageBox(self)
         box.setWindowTitle(title)
-        box.setText("불러오기 방식을 선택하세요.")
-        box.addButton("병합 (Merge)", QMessageBox.ButtonRole.AcceptRole)
-        replace_btn = box.addButton("덮어쓰기 (Replace)", QMessageBox.ButtonRole.DestructiveRole)
-        cancel_btn = box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+        box.setText(tr(self._language, "dlg_import_mode_prompt"))
+        box.addButton(tr(self._language, "dlg_import_merge"), QMessageBox.ButtonRole.AcceptRole)
+        replace_btn = box.addButton(
+            tr(self._language, "dlg_import_replace"),
+            QMessageBox.ButtonRole.DestructiveRole,
+        )
+        cancel_btn = box.addButton(
+            tr(self._language, "common_cancel"),
+            QMessageBox.ButtonRole.RejectRole,
+        )
         box.exec()
         clicked = box.clickedButton()
         if clicked == cancel_btn or clicked is None:
@@ -1355,56 +1492,72 @@ class MainWindow(QMainWindow):
 
     def _on_export_matrix_dialog(self) -> None:
         path_str, _ = QFileDialog.getSaveFileName(
-            self, "매핑 매트릭스 내보내기", "nexus_mapping_matrix.json", "JSON Files (*.json)"
+            self,
+            tr(self._language, "dlg_export_matrix_title"),
+            "nexus_mapping_matrix.json",
+            "JSON Files (*.json)",
         )
         if path_str:
             try:
                 self.export_mapping_matrix(Path(path_str))
             except Exception as exc:
-                QMessageBox.warning(self, "내보내기 실패", str(exc))
+                QMessageBox.warning(self, tr(self._language, "dlg_export_err"), str(exc))
 
     def _on_import_matrix_dialog(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
-            self, "매핑 매트릭스 불러오기", "", "JSON Files (*.json)"
+            self,
+            tr(self._language, "dlg_import_matrix_title"),
+            "",
+            "JSON Files (*.json)",
         )
         if not path_str:
             return
-        mode = self._ask_import_mode("매핑 매트릭스 불러오기 방식")
+        mode = self._ask_import_mode(tr(self._language, "dlg_import_matrix_mode"))
         if mode is None:
             return
         try:
             self.import_mapping_matrix(Path(path_str), mode=mode)
         except Exception as exc:
-            QMessageBox.warning(self, "불러오기 실패", str(exc))
+            QMessageBox.warning(self, tr(self._language, "dlg_import_err"), str(exc))
 
     def _on_export_presets_dialog(self) -> None:
         path_str, _ = QFileDialog.getSaveFileName(
-            self, "창 배치 프리셋 내보내기", "nexus_workspace_presets.json", "JSON Files (*.json)"
+            self,
+            tr(self._language, "dlg_export_presets_title"),
+            "nexus_workspace_presets.json",
+            "JSON Files (*.json)",
         )
         if path_str:
             try:
                 self.export_workspace_presets(Path(path_str))
             except Exception as exc:
-                QMessageBox.warning(self, "프리셋 내보내기 실패", str(exc))
+                QMessageBox.warning(
+                    self, tr(self._language, "dlg_export_presets_err"), str(exc)
+                )
 
     def _on_import_presets_dialog(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
-            self, "창 배치 프리셋 가져오기", "", "JSON Files (*.json)"
+            self,
+            tr(self._language, "dlg_import_presets_title"),
+            "",
+            "JSON Files (*.json)",
         )
         if not path_str:
             return
-        mode = self._ask_import_mode("창 배치 프리셋 가져오기 방식")
+        mode = self._ask_import_mode(tr(self._language, "dlg_import_presets_mode"))
         if mode is None:
             return
         try:
             self.import_workspace_presets(Path(path_str), mode=mode)
         except Exception as exc:
-            QMessageBox.warning(self, "프리셋 가져오기 실패", str(exc))
+            QMessageBox.warning(
+                self, tr(self._language, "dlg_import_presets_err"), str(exc)
+            )
 
     def _on_export_layer_dialog(self, layer_name: str) -> None:
         path_str, _ = QFileDialog.getSaveFileName(
             self,
-            f"레이어 '{layer_name}' 내보내기",
+            t(self._language, "dlg_export_layer_title", layer=layer_name),
             f"nexus_layer_{layer_name}.json",
             "JSON Files (*.json)",
         )
@@ -1412,21 +1565,28 @@ class MainWindow(QMainWindow):
             try:
                 self.export_single_layer(layer_name, Path(path_str))
             except Exception as exc:
-                QMessageBox.warning(self, "레이어 내보내기 실패", str(exc))
+                QMessageBox.warning(
+                    self, tr(self._language, "dlg_export_layer_err"), str(exc)
+                )
 
     def _on_import_layer_dialog(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
-            self, "레이어 불러오기", "", "JSON Files (*.json)"
+            self,
+            tr(self._language, "dlg_import_layer_title"),
+            "",
+            "JSON Files (*.json)",
         )
         if not path_str:
             return
-        mode = self._ask_import_mode("레이어 불러오기 방식")
+        mode = self._ask_import_mode(tr(self._language, "dlg_import_layer_mode"))
         if mode is None:
             return
         try:
             self.import_single_layer(Path(path_str), mode=mode)
         except Exception as exc:
-            QMessageBox.warning(self, "레이어 불러오기 실패", str(exc))
+            QMessageBox.warning(
+                self, tr(self._language, "dlg_import_layer_err"), str(exc)
+            )
 
     def force_quit(self) -> None:
         """트레이 최소화 없이 모든 백그라운드 엔진을 정리하고 앱을 완전 종료한다."""
@@ -1457,7 +1617,7 @@ class MainWindow(QMainWindow):
             self.hide()
             self._tray_icon.showMessage(
                 "NEXUS Remapper",
-                "백그라운드 트레이에서 계속 실행 중입니다.",
+                tr(self._language, "tray_minimized_msg"),
                 QSystemTrayIcon.MessageIcon.Information,
                 1500,
             )

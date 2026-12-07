@@ -47,6 +47,10 @@ class EngineSource(str, Enum):
     SYSTEM = "system"
 
 
+# ActionExecutor가 SendInput으로 주입한 이벤트를 OS hidserv 주입 입력과 구분하기 위한 표식
+NEXUS_INJECTED_EXTRA_INFO: int = 0x4E455855
+
+
 def normalize_binding_event_type(event_type: EventType | str) -> str:
     """바인딩 키 1:1 매칭을 위해 press/release 쌍을 단일 이벤트 키로 정규화한다."""
     raw = event_type.value if isinstance(event_type, EventType) else str(event_type)

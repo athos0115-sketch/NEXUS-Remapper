@@ -247,6 +247,38 @@ def verify_aux_blocking_and_main_safeguard(
     block_fn_vol, _ = user_eng.evaluate_ll_keyboard_event(0xAF, 0, 0)
     assert not block_fn_vol, "Unassociated system volume key MUST NOT be blocked!"
 
+    # 5) 규칙 기반 동기 Consumer VK 차단 (WM_INPUT 도착 전 훅 선행 호출 경합 방지 + 미매핑 시 즉시 복귀)
+    from core.events import NEXUS_INJECTED_EXTRA_INFO
+
+    user_eng.set_active_suppressed_vks({0xAD, 0xAE, 0xAF})
+    assert user_eng.evaluate_ll_keyboard_event(0xAD, 0, 0) == (True, False)
+    assert user_eng.evaluate_ll_keyboard_event(0xAD, 0, LLKHF_UP) == (True, False)
+    assert user_eng.evaluate_ll_keyboard_event(0xAE, 0, 0) == (True, False)
+    assert user_eng.evaluate_ll_keyboard_event(0xAF, 0, 0) == (True, False)
+    # Windows hidserv가 LLKHF_INJECTED(0x10) | LLKHF_EXTENDED(0x01) = 0x11/0x91로 주입하는 eMeet 볼륨/음소거 차단
+    assert user_eng.evaluate_ll_keyboard_event(0xAD, 0, 0x11) == (True, False)
+    assert user_eng.evaluate_ll_keyboard_event(0xAD, 0, 0x91) == (True, False)
+    assert user_eng.evaluate_ll_keyboard_event(0xAE, 0, 0x11) == (True, False)
+    assert user_eng.evaluate_ll_keyboard_event(0xAF, 0, 0x11) == (True, False)
+    # NEXUS 자체가 SendInput(NEXUS_INJECTED_EXTRA_INFO)으로 송출한 볼륨/음소거 키는 재차단 금지
+    assert (
+        user_eng.evaluate_ll_keyboard_event(0xAD, 0, 0x11, NEXUS_INJECTED_EXTRA_INFO)
+        == (False, False)
+    )
+    # 일반 비-Consumer 키의 LLKHF_INJECTED(0x10)는 계속 통과
+    assert user_eng.evaluate_ll_keyboard_event(0x53, 0x1F, LLKHF_INJECTED) == (False, False)
+    # Protected 메인 키보드에서 동일 VK가 들어온 직후에는 메인 입력 보호
+    user_eng.process_raw_keyboard_data(
+        device=main_kb, vk_code=0xAF, scan_code=0, is_up=False, is_extended=True
+    )
+    assert user_eng.evaluate_ll_keyboard_event(0xAF, 0, 0) == (False, False)
+    # 매핑이 없는 레이어/창으로 전환(차단 목록 비움) 시 즉시 OS 볼륨 복귀 (hidserv 주입 포함)
+    user_eng.set_active_suppressed_vks(set())
+    assert user_eng.evaluate_ll_keyboard_event(0xAD, 0, 0) == (False, False)
+    assert user_eng.evaluate_ll_keyboard_event(0xAD, 0, 0x11) == (False, False)
+    assert user_eng.evaluate_ll_keyboard_event(0xAF, 0, 0) == (False, False)
+    assert user_eng.evaluate_ll_keyboard_event(0xAF, 0, 0x11) == (False, False)
+
     print(
         f"      Keypad & eMeet Dial Blocking + InputEvent Conversion OK "
         f"(captured={len(captured_events)} dial events)"

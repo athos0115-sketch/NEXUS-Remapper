@@ -640,6 +640,45 @@ def verify_headless_ui_and_signals() -> None:
         registry._devices.pop(unused_dev.device_id, None)  # noqa: SLF001
         win.mapping_panel.set_available_devices(registry.get_all_devices())
 
+        # eMeet 노브(0x0C) 매핑 유무에 따른 OS 볼륨/음소거 동기 차단 & 복귀 연동 검증
+        from core.engine_user import LLKHF_UP, UserFallbackEngine
+
+        dial_dev.is_connected = True
+        dial_dev.protected = False
+        dial_dev.is_registered = True
+
+        mute_rule_bim = MappingRule(
+            device_id=dial_dev.device_id,
+            device_name=dial_dev.display_name,
+            event_type="dial_press",
+            code=0x00E2,
+            profile="*",
+            layer="bim",
+            action=ActionSpec(ActionType.KEY_COMBO, {"combo": "F15"}),
+        )
+        win._on_rule_upserted(mute_rule_bim)  # noqa: SLF001
+        # default 레이어로 전환 시 bim 전용 dial_press(0x00E2 -> 0xAD)는 차단 해제,
+        # dial_cw(0x00E9 -> 0xAF)는 default 규칙 유무에 따라 정밀 동기화
+        watcher.notify_foreground_process("explorer.exe", window_title="Desktop")
+        app.processEvents()
+        assert 0xAD not in engine_mgr._active_suppressed_vks  # noqa: SLF001
+        # bim 레이어로 전환 시 0x00E2(0xAD) 및 0x00E9(0xAF) 즉시 차단 목록에 포함
+        watcher.notify_foreground_process("Revit.exe", window_title="Model.rvt")
+        app.processEvents()
+        assert 0xAD in engine_mgr._active_suppressed_vks  # noqa: SLF001
+        assert 0xAF in engine_mgr._active_suppressed_vks  # noqa: SLF001
+        # UserFallbackEngine 동기 판정 검증 (WM_INPUT 선행 없이 즉시 Block)
+        probe_eng = UserFallbackEngine(registry=registry)
+        probe_eng.set_active_suppressed_vks(engine_mgr._active_suppressed_vks)  # noqa: SLF001
+        assert probe_eng.evaluate_ll_keyboard_event(0xAD, 0, 0) == (True, False)
+        assert probe_eng.evaluate_ll_keyboard_event(0xAD, 0, LLKHF_UP) == (True, False)
+        # 다시 일반 창으로 포커스 복귀 시 0xAD 차단 즉시 해제 -> OS 시스템 볼륨 복귀
+        watcher.notify_foreground_process("explorer.exe", window_title="Desktop")
+        app.processEvents()
+        assert 0xAD not in engine_mgr._active_suppressed_vks  # noqa: SLF001
+        probe_eng.set_active_suppressed_vks(engine_mgr._active_suppressed_vks)  # noqa: SLF001
+        assert probe_eng.evaluate_ll_keyboard_event(0xAD, 0, 0) == (False, False)
+
         # 14) v2.0 핵심 업그레이드 검증 (별칭, DWM 보정, 2D 미니맵, 다이얼 가속/멀티제스처, 키캡 라벨, 단일 인스턴스)
         # 14-a) 장치 별칭(Alias) 편집 및 config.json 영구 반영
         win._on_device_alias_changed(dial_dev.device_id, "내 메인 노브")  # noqa: SLF001

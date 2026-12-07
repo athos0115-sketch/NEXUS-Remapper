@@ -35,7 +35,7 @@ from core.actions import (
 from core.config_store import MappingRule
 from core.device_registry import DeviceInfo
 from core.events import InputEvent, normalize_binding_event_type
-from ui.i18n import tr
+from ui.i18n import t, tr
 from ui.theme import TOKENS, action_pill_state, repolish
 from ui.widgets import (
     DarkroomGlowCard,
@@ -135,9 +135,11 @@ class MappingCardWidget(DarkroomGlowCard):
         profiles: list[str],
         layers: list[str],
         available_presets: list[str] | None = None,
+        lang: str = "ko",
     ) -> None:
         super().__init__()
         self.rule = rule
+        self._lang: str = lang
         self._is_glowing = False
         self._available_presets: list[str] = list(available_presets or [])
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -243,13 +245,13 @@ class MappingCardWidget(DarkroomGlowCard):
             width=36,
             height=20,
         )
-        self.enabled_chk.setToolTip("규칙 활성/비활성 전환")
+        self.enabled_chk.setToolTip(tr(self._lang, "card_toggle_tooltip"))
         self.enabled_chk.toggled.connect(self._emit_updated_rule)
         meta_row.addWidget(self.enabled_chk)
         center_col.addLayout(meta_row)
 
         act_row = QHBoxLayout()
-        act_row.setSpacing(6)
+        act_row.setSpacing(8)
 
         self.action_combo = QComboBox()
         self.action_combo.setFixedHeight(28)
@@ -260,6 +262,8 @@ class MappingCardWidget(DarkroomGlowCard):
         initial_param = _action_to_param_text(rule.action)
         self.param_edit = QLineEdit(initial_param)
         self.param_edit.setFixedHeight(28)
+        self.param_edit.setMinimumWidth(120)
+        self.param_edit.setTextMargins(4, 0, 4, 0)
         self.param_edit.editingFinished.connect(self._on_param_edited)
         act_row.addWidget(self.param_edit, 1)
 
@@ -267,7 +271,7 @@ class MappingCardWidget(DarkroomGlowCard):
         self.record_btn.setProperty("btnRole", "ghost")
         self.record_btn.setIcon(make_vector_icon("record", "--filament-orange", 11))
         self.record_btn.setIconSize(QSize(11, 11))
-        self.record_btn.setToolTip("키보드 단축키 직접 녹화")
+        self.record_btn.setToolTip(tr(self._lang, "card_record_tooltip"))
         self.record_btn.setFixedHeight(28)
         self.record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.record_btn.clicked.connect(self._on_record_shortcut)
@@ -279,13 +283,13 @@ class MappingCardWidget(DarkroomGlowCard):
         self.preset_combo.currentTextChanged.connect(self._on_preset_combo_changed)
         act_row.addWidget(self.preset_combo, 1)
 
-        apply_btn = QPushButton("✓")
-        apply_btn.setProperty("btnRole", "quiet")
-        apply_btn.setToolTip("변경사항 적용")
-        apply_btn.setFixedSize(28, 28)
-        apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        apply_btn.clicked.connect(self._emit_updated_rule)
-        act_row.addWidget(apply_btn)
+        self.apply_btn = QPushButton("✓")
+        self.apply_btn.setProperty("btnRole", "quiet")
+        self.apply_btn.setToolTip(tr(self._lang, "card_apply_tooltip"))
+        self.apply_btn.setFixedSize(28, 28)
+        self.apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.apply_btn.clicked.connect(self._emit_updated_rule)
+        act_row.addWidget(self.apply_btn)
         center_col.addLayout(act_row)
 
         self.accel_slider = PrecisionTickSlider(
@@ -305,7 +309,7 @@ class MappingCardWidget(DarkroomGlowCard):
         del_col.setContentsMargins(0, 0, 0, 0)
         self.delete_btn = QPushButton("×")
         self.delete_btn.setProperty("btnRole", "ghost-danger")
-        self.delete_btn.setToolTip("이 매핑 카드 삭제")
+        self.delete_btn.setToolTip(tr(self._lang, "card_delete_tooltip"))
         self.delete_btn.setFixedSize(24, 24)
         self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete_btn.clicked.connect(
@@ -319,8 +323,33 @@ class MappingCardWidget(DarkroomGlowCard):
         self._sync_action_input_mode(rule.action.type_name)
         self._update_action_tag_style(rule.action.type_name)
 
+    def apply_language(self, lang: str) -> None:
+        """언어 전환 시 액션 드롭다운, 툴팁, 플레이스홀더를 즉시 갱신한다."""
+        self._lang = lang
+        self.enabled_chk.setToolTip(tr(lang, "card_toggle_tooltip"))
+        self.record_btn.setToolTip(tr(lang, "card_record_tooltip"))
+        self.apply_btn.setToolTip(tr(lang, "card_apply_tooltip"))
+        self.delete_btn.setToolTip(tr(lang, "card_delete_tooltip"))
+        cur_type = self.selected_action_type()
+        self._populate_action_combo(cur_type)
+        self._sync_action_input_mode(cur_type)
+
+    def _localized_action_name(self, action_type: str, fallback: str) -> str:
+        key = f"action_name_{action_type}"
+        translated = tr(self._lang, key)
+        return fallback if translated == key else translated
+
+    def _localized_action_placeholder(self, action_type: str, fallback: str) -> str:
+        key = f"action_placeholder_{action_type}"
+        translated = tr(self._lang, key)
+        return fallback if translated == key else translated
+
     def _on_record_shortcut(self) -> None:
-        dlg = ShortcutRecorderDialog(initial_combo=self.param_edit.text().strip(), parent=self)
+        dlg = ShortcutRecorderDialog(
+            initial_combo=self.param_edit.text().strip(),
+            lang=self._lang,
+            parent=self,
+        )
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.recorded_combo:
             self.param_edit.setText(dlg.recorded_combo)
             self._emit_updated_rule()
@@ -347,7 +376,8 @@ class MappingCardWidget(DarkroomGlowCard):
         self.action_combo.blockSignals(True)
         self.action_combo.clear()
         for meta in get_registered_actions():
-            self.action_combo.addItem(meta.display_name, meta.action_type)
+            label = self._localized_action_name(meta.action_type, meta.display_name)
+            self.action_combo.addItem(label, meta.action_type)
         idx = self.action_combo.findData(selected_type)
         if idx < 0:
             self.action_combo.addItem(selected_type, selected_type)
@@ -403,7 +433,10 @@ class MappingCardWidget(DarkroomGlowCard):
 
     def _sync_action_input_mode(self, action_type_str: str) -> None:
         meta = get_action_meta(action_type_str)
-        self.param_edit.setPlaceholderText(meta.placeholder if meta else "")
+        placeholder = self._localized_action_placeholder(
+            action_type_str, meta.placeholder if meta else ""
+        )
+        self.param_edit.setPlaceholderText(placeholder)
         is_layout = action_type_str == ActionType.WORKSPACE_LAYOUT.value
         is_combo = action_type_str == ActionType.KEY_COMBO.value
         is_analog = action_type_str in (ActionType.ZOOM.value, ActionType.MOUSE_WHEEL.value)
@@ -517,7 +550,7 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         self._available_devices: list[DeviceInfo] = []
         self._device_info_by_id: dict[str, DeviceInfo] = {}
         self._filter_device_id: str = ""
-        self._filter_profile: str = "전체"
+        self._filter_profile: str = "__all__"
         self._lang: str = "ko"
         self._listen_active: bool = False
         self._cards: dict[str, MappingCardWidget] = {}
@@ -581,21 +614,21 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         self.listen_btn.toggled.connect(self._on_listen_btn_toggled)
         ctrl_layout.addWidget(self.listen_btn)
 
-        self.clear_btn = QPushButton("목록 초기화")
+        self.clear_btn = QPushButton(tr(self._lang, "clear_mappings"))
         self.clear_btn.setProperty("btnRole", "ghost-danger")
         self.clear_btn.setFixedHeight(24)
         self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_btn.clicked.connect(lambda: self.clear_scoped_cards(confirm=True))
         ctrl_layout.addWidget(self.clear_btn)
 
-        self.export_btn = QPushButton("내보내기")
+        self.export_btn = QPushButton(tr(self._lang, "export_matrix"))
         self.export_btn.setProperty("btnRole", "quiet")
         self.export_btn.setFixedHeight(24)
         self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_btn.clicked.connect(self.export_matrix_requested.emit)
         ctrl_layout.addWidget(self.export_btn)
 
-        self.import_btn = QPushButton("불러오기")
+        self.import_btn = QPushButton(tr(self._lang, "import_matrix"))
         self.import_btn.setProperty("btnRole", "quiet")
         self.import_btn.setFixedHeight(24)
         self.import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -605,12 +638,12 @@ class MappingCardsPanel(DarkroomSurfaceCard):
 
         self.profile_filter_combo = QComboBox()
         self.profile_filter_combo.setFixedHeight(28)
-        self.profile_filter_combo.addItem("전체")
-        self.profile_filter_combo.addItem("*")
+        self.profile_filter_combo.addItem(tr(self._lang, "common_all"), "__all__")
+        self.profile_filter_combo.addItem("*", "*")
         for prof in self._profiles:
-            if self.profile_filter_combo.findText(prof) == -1:
-                self.profile_filter_combo.addItem(prof)
-        self.profile_filter_combo.currentTextChanged.connect(
+            if self.profile_filter_combo.findData(prof) == -1:
+                self.profile_filter_combo.addItem(prof, prof)
+        self.profile_filter_combo.currentIndexChanged.connect(
             self._on_profile_filter_changed
         )
         header.addWidget(self.profile_filter_combo)
@@ -648,7 +681,7 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         self._update_listen_btn_style(False)
 
     def apply_language(self, lang: str) -> None:
-        """언어 전환 시 매핑 매트릭스 라벨을 즉시 갱신한다."""
+        """언어 전환 시 매핑 매트릭스 라벨과 모든 카드를 즉시 갱신한다."""
         self._lang = lang
         self.title_lbl.setText(tr(lang, "matrix_title"))
         self._rebuild_device_filter_combo()
@@ -657,6 +690,10 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         self.import_btn.setText(tr(lang, "import_matrix"))
         self.listen_banner.setText(tr(lang, "matrix_listen_banner"))
         self.empty_hint.setText(tr(lang, "matrix_empty_hint"))
+        if self.profile_filter_combo.count() > 0:
+            self.profile_filter_combo.setItemText(0, tr(lang, "common_all"))
+        for card in self._cards.values():
+            card.apply_language(lang)
         self._update_listen_btn_style(self._listen_active)
         self._apply_filter_visibility()
 
@@ -738,8 +775,9 @@ class MappingCardsPanel(DarkroomSurfaceCard):
         self._update_listen_btn_style(active)
         self.listen_banner.setVisible(active)
 
-    def _on_profile_filter_changed(self, profile: str) -> None:
-        self._filter_profile = profile or "전체"
+    def _on_profile_filter_changed(self, idx: int) -> None:
+        data = self.profile_filter_combo.itemData(idx)
+        self._filter_profile = str(data) if data is not None else "__all__"
         self._apply_filter_visibility()
 
     def _on_layer_changed(self, layer: str) -> None:
@@ -950,7 +988,7 @@ class MappingCardsPanel(DarkroomSurfaceCard):
     def _card_matches_current_scope(self, card: MappingCardWidget) -> bool:
         if self._filter_device_id and card.rule.device_id != self._filter_device_id:
             return False
-        if self._filter_profile != "전체" and card.rule.profile != self._filter_profile:
+        if self._filter_profile != "__all__" and card.rule.profile != self._filter_profile:
             return False
         active_layer = self.layer_selector.currentText()
         if active_layer and card.rule.layer not in (active_layer, "*"):
@@ -1060,6 +1098,7 @@ class MappingCardsPanel(DarkroomSurfaceCard):
             profiles=self._profiles,
             layers=self._layers,
             available_presets=self._available_presets,
+            lang=self._lang,
         )
         card.rule_changed.connect(self.rule_upserted.emit)
         card.delete_requested.connect(self._on_delete_card)
@@ -1091,13 +1130,21 @@ class MappingCardsPanel(DarkroomSurfaceCard):
             return []
 
         if confirm:
-            prof_label = self._filter_profile
+            prof_label = (
+                tr(self._lang, "common_all")
+                if self._filter_profile == "__all__"
+                else self._filter_profile
+            )
             reply = QMessageBox.question(
                 self,
-                "매핑 목록 초기화",
-                f"현재 레이어('{active_layer}') / 프로파일('{prof_label}')의 "
-                f"매핑 카드 {len(target_ids)}개를 모두 삭제하시겠습니까?\n"
-                "삭제된 항목은 config.json에서도 즉시 제거됩니다.",
+                tr(self._lang, "matrix_clear_title"),
+                t(
+                    self._lang,
+                    "matrix_clear_confirm",
+                    layer=active_layer,
+                    profile=prof_label,
+                    count=len(target_ids),
+                ),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )

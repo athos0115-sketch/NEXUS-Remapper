@@ -40,6 +40,8 @@ class EngineManager:
 
         self._kernel_engine: KernelEngine | None = None
         self._user_engine: UserFallbackEngine | None = None
+        self._active_suppressed_vks: set[int] = set()
+        self._rule_scoped_suppression: bool = False
 
         self._event_callbacks: list[Callable[[InputEvent], None]] = []
         self._listen_callbacks: list[Callable[[DeviceInfo, InputEvent], None]] = []
@@ -66,6 +68,14 @@ class EngineManager:
                 self._kernel_engine.bypass = self._bypass
             if self._user_engine is not None:
                 self._user_engine.bypass = self._bypass
+
+    def set_active_suppressed_vks(self, vks: set[int] | list[int] | tuple[int, ...]) -> None:
+        """현재 활성 레이어 규칙에 매칭되는 Consumer VK 차단 목록을 런타임 엔진에 반영한다."""
+        with self._lock:
+            self._rule_scoped_suppression = True
+            self._active_suppressed_vks = {int(v) for v in vks}
+            if self._user_engine is not None:
+                self._user_engine.set_active_suppressed_vks(self._active_suppressed_vks)
 
     @property
     def status_badge(self) -> str:
@@ -185,17 +195,20 @@ class EngineManager:
                         on_event=self._dispatch_event,
                         on_panic_exit=self.trigger_panic_exit,
                     )
-                    # 커널 모드에서도 Consumer Control(0x0C) 다이얼 및 Hot-Plug는 Raw Input이 전담
+                    # 커널 모드에서도 Consumer Control(0x0C) 다이얼 Raw Input, 볼륨 VK 차단 및 Hot-Plug 처리
                     raw_hid = UserFallbackEngine(
                         registry=self.registry,
                         on_event=self._dispatch_event,
                         on_panic_exit=self.trigger_panic_exit,
-                        install_ll_hook=False,
+                        install_ll_hook=True,
+                        ll_consumer_only=True,
                     )
                     if kernel.start():
                         raw_hid.start()
                         kernel.bypass = self._bypass
                         raw_hid.bypass = self._bypass
+                        if self._rule_scoped_suppression:
+                            raw_hid.set_active_suppressed_vks(self._active_suppressed_vks)
                         self._kernel_engine = kernel
                         self._user_engine = raw_hid
                         selected_mode = EngineMode.KERNEL
@@ -217,6 +230,8 @@ class EngineManager:
                 )
                 if user_eng.start():
                     user_eng.bypass = self._bypass
+                    if self._rule_scoped_suppression:
+                        user_eng.set_active_suppressed_vks(self._active_suppressed_vks)
                     self._user_engine = user_eng
                     selected_mode = EngineMode.USER_FALLBACK
                 else:

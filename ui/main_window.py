@@ -47,6 +47,11 @@ from core.context_watcher import (
 from core.device_registry import DeviceInfo, DeviceRegistry, DeviceScanDiff
 from core.engine_manager import EngineManager, EngineMode
 from core.events import DeviceType, InputEvent
+from core.nexus_audio_client import (
+    DEFAULT_NEXUS_AUDIO_URL,
+    NexusAudioClient,
+    normalize_base_url,
+)
 from core.window_orchestrator import AUTO_PROFILE_KEY, WindowOrchestrator
 from ui.device_panel import DevicePanel
 from ui.i18n import t, tr
@@ -110,6 +115,7 @@ class MainWindow(QMainWindow):
         orchestrator: WindowOrchestrator,
         executor: ActionExecutor,
         bridge: NexusSignalBridge | None = None,
+        audio_client: NexusAudioClient | None = None,
     ) -> None:
         super().__init__()
         self.setObjectName("NexusMainWindow")
@@ -120,6 +126,14 @@ class MainWindow(QMainWindow):
         self.orchestrator = orchestrator
         self.executor = executor
         self.bridge = bridge or NexusSignalBridge()
+        self.audio_client: NexusAudioClient = audio_client or NexusAudioClient(
+            base_url=str(
+                self.config_store.settings.get("nexus_audio_url", DEFAULT_NEXUS_AUDIO_URL)
+            ),
+            enabled=bool(
+                self.config_store.settings.get("nexus_audio_sync_enabled", True)
+            ),
+        )
 
         self._active_profile: str = "default"
         self._active_process: str = "-"
@@ -338,6 +352,12 @@ class MainWindow(QMainWindow):
             bypass_remapping=bool(
                 self.config_store.settings.get("bypass_remapping", False)
             ),
+            nexus_audio_sync_enabled=bool(
+                self.config_store.settings.get("nexus_audio_sync_enabled", True)
+            ),
+            nexus_audio_url=str(
+                self.config_store.settings.get("nexus_audio_url", DEFAULT_NEXUS_AUDIO_URL)
+            ),
             language=self._language,
         )
         self.log_view = self.settings_page.log_view
@@ -449,6 +469,15 @@ class MainWindow(QMainWindow):
         self.settings_page.run_at_startup_toggled.connect(self._on_run_at_startup_toggled)
         self.settings_page.start_minimized_toggled.connect(self._on_start_minimized_toggled)
         self.settings_page.bypass_toggled.connect(self._on_bypass_toggled)
+        self.settings_page.nexus_audio_sync_toggled.connect(
+            self._on_nexus_audio_sync_toggled
+        )
+        self.settings_page.nexus_audio_url_changed.connect(
+            self._on_nexus_audio_url_changed
+        )
+        self.settings_page.nexus_audio_send_now_requested.connect(
+            self._on_nexus_audio_send_now
+        )
         self.settings_page.language_changed.connect(self._on_language_changed)
         self.settings_page.open_config_folder_requested.connect(self._on_open_config_folder)
         self.settings_page.backup_config_requested.connect(self._on_backup_config_dialog)
@@ -547,9 +576,17 @@ class MainWindow(QMainWindow):
             self.evaluate_process_layer_state()
 
         self._sync_active_suppressed_vks()
+        self.audio_client.notify_layer(
+            self.executor.active_layer, self._current_audio_program()
+        )
         self.append_log(
             t(self._language, "log_init_done", badge=self.engine_manager.status_badge)
         )
+
+    def _current_audio_program(self) -> str:
+        """NEXUS Audio IPC 송신용 현재 활성 프로세스명을 정규화해 반환한다."""
+        proc = (self._active_process or "").strip()
+        return "" if proc in ("", "-") else proc
 
     def _sync_active_suppressed_vks(self) -> None:
         """현재 활성 프로파일/레이어에 실제 매핑된 Consumer HID 볼륨·미디어 VK만 동기 차단 목록에 반영한다."""
@@ -1079,6 +1116,7 @@ class MainWindow(QMainWindow):
         self._sync_active_suppressed_vks()
         self._save_all_config()
         self._update_tray_status()
+        self.audio_client.notify_layer(layer, self._current_audio_program())
         self.append_log(t(self._language, "log_layer_switched", layer=layer), tone="gold")
 
     @pyqtSlot(str)
@@ -1267,6 +1305,10 @@ class MainWindow(QMainWindow):
             settings.get("compensate_dwm_frame", True)
         )
         self.settings_page.sync_from_settings(settings)
+        self.audio_client.configure(
+            enabled=bool(settings.get("nexus_audio_sync_enabled", True)),
+            base_url=str(settings.get("nexus_audio_url", DEFAULT_NEXUS_AUDIO_URL)),
+        )
         self._language = str(settings.get("language", "ko"))
         self._sync_initial_state()
         self.append_log(
@@ -1311,6 +1353,50 @@ class MainWindow(QMainWindow):
         self.append_log(
             tr(self._language, "log_bypass_on" if checked else "log_bypass_off"),
             tone="orange" if checked else "gold",
+        )
+
+    @pyqtSlot(bool)
+    def _on_nexus_audio_sync_toggled(self, checked: bool) -> None:
+        self.config_store.settings["nexus_audio_sync_enabled"] = bool(checked)
+        self.audio_client.configure(enabled=bool(checked))
+        self._save_all_config()
+        self.append_log(
+            t(self._language, "log_audio_sync_toggled", state="ON" if checked else "OFF"),
+            tone="gold" if checked else "muted",
+        )
+
+    @pyqtSlot(str)
+    def _on_nexus_audio_url_changed(self, raw_url: str) -> None:
+        normalized = normalize_base_url(raw_url)
+        self.settings_page.nexus_audio_url_edit.blockSignals(True)
+        self.settings_page.nexus_audio_url_edit.setText(normalized)
+        self.settings_page.nexus_audio_url_edit.blockSignals(False)
+        self.config_store.settings["nexus_audio_url"] = normalized
+        self.audio_client.configure(base_url=normalized)
+        self._save_all_config()
+        self.append_log(
+            t(self._language, "log_audio_url_updated", url=normalized),
+            tone="gold",
+        )
+
+    @pyqtSlot()
+    def _on_nexus_audio_send_now(self) -> None:
+        raw_url = self.settings_page.nexus_audio_url_edit.text().strip()
+        normalized = normalize_base_url(raw_url)
+        if normalized != str(self.config_store.settings.get("nexus_audio_url", "")):
+            self._on_nexus_audio_url_changed(normalized)
+        layer = self.executor.active_layer
+        program = self._current_audio_program()
+        self.audio_client.notify_layer(layer, program, immediate=True, force=True)
+        self.append_log(
+            t(
+                self._language,
+                "log_audio_send_now",
+                layer=layer,
+                program=program,
+                url=normalized,
+            ),
+            tone="gold",
         )
 
     @pyqtSlot(str)
@@ -1596,6 +1682,7 @@ class MainWindow(QMainWindow):
         self._save_all_config()
         self.context_watcher.stop()
         self.engine_manager.stop()
+        self.audio_client.stop()
         if self._tray_icon is not None:
             self._tray_icon.hide()
         self.close()
@@ -1627,6 +1714,7 @@ class MainWindow(QMainWindow):
         self._close_conflict_dialog()
         self.context_watcher.stop()
         self.engine_manager.stop()
+        self.audio_client.stop()
         if self._tray_icon is not None:
             self._tray_icon.hide()
         super().closeEvent(event)

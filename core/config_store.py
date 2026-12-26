@@ -208,6 +208,8 @@ def create_default_config() -> dict[str, Any]:
             "run_at_startup": False,
             "start_minimized": False,
             "bypass_remapping": False,
+            "nexus_audio_sync_enabled": True,
+            "nexus_audio_url": "http://127.0.0.1:49210",
             "language": "ko",
         },
         "layer_configs": [

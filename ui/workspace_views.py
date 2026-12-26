@@ -32,6 +32,7 @@ from core.config_store import (
 )
 from core.context_watcher import list_running_process_names
 from core.events import InputEvent
+from core.nexus_audio_client import DEFAULT_NEXUS_AUDIO_URL
 from core.window_orchestrator import LayoutPreset, MonitorInfo
 from ui.device_panel import DevicePanel
 from ui.i18n import LANGUAGE_LABELS, t, tr
@@ -797,6 +798,9 @@ class SettingsPage(QWidget):
     run_at_startup_toggled = pyqtSignal(bool)
     start_minimized_toggled = pyqtSignal(bool)
     bypass_toggled = pyqtSignal(bool)
+    nexus_audio_sync_toggled = pyqtSignal(bool)
+    nexus_audio_url_changed = pyqtSignal(str)
+    nexus_audio_send_now_requested = pyqtSignal()
     language_changed = pyqtSignal(str)
     open_config_folder_requested = pyqtSignal()
     backup_config_requested = pyqtSignal()
@@ -813,6 +817,8 @@ class SettingsPage(QWidget):
         run_at_startup: bool = False,
         start_minimized: bool = False,
         bypass_remapping: bool = False,
+        nexus_audio_sync_enabled: bool = True,
+        nexus_audio_url: str = DEFAULT_NEXUS_AUDIO_URL,
         language: str = "ko",
     ) -> None:
         super().__init__()
@@ -888,6 +894,39 @@ class SettingsPage(QWidget):
         )
         self.bypass_chk.toggled.connect(self.bypass_toggled.emit)
         c_layout.addWidget(self.bypass_chk)
+
+        audio_sep = QFrame()
+        audio_sep.setProperty("role", "hairline-h")
+        audio_sep.setFixedHeight(1)
+        c_layout.addWidget(audio_sep)
+
+        self.nexus_audio_sync_chk = SettingToggleRow(
+            checked=nexus_audio_sync_enabled, active_color="--filament-gold"
+        )
+        self.nexus_audio_sync_chk.toggled.connect(self.nexus_audio_sync_toggled.emit)
+        c_layout.addWidget(self.nexus_audio_sync_chk)
+
+        audio_row = QHBoxLayout()
+        audio_row.setSpacing(8)
+        self.nexus_audio_url_lbl = QLabel()
+        self.nexus_audio_url_lbl.setProperty("role", "secondary")
+        audio_row.addWidget(self.nexus_audio_url_lbl)
+
+        self.nexus_audio_url_edit = QLineEdit(nexus_audio_url or DEFAULT_NEXUS_AUDIO_URL)
+        self.nexus_audio_url_edit.setFixedHeight(28)
+        self.nexus_audio_url_edit.setPlaceholderText(DEFAULT_NEXUS_AUDIO_URL)
+        self.nexus_audio_url_edit.editingFinished.connect(
+            lambda: self.nexus_audio_url_changed.emit(self.nexus_audio_url_edit.text().strip())
+        )
+        audio_row.addWidget(self.nexus_audio_url_edit, 1)
+
+        self.nexus_audio_send_btn = QPushButton()
+        self.nexus_audio_send_btn.setProperty("btnRole", "ghost")
+        self.nexus_audio_send_btn.setFixedHeight(28)
+        self.nexus_audio_send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nexus_audio_send_btn.clicked.connect(self.nexus_audio_send_now_requested.emit)
+        audio_row.addWidget(self.nexus_audio_send_btn)
+        c_layout.addLayout(audio_row)
 
         sep = QFrame()
         sep.setProperty("role", "hairline-h")
@@ -977,10 +1016,16 @@ class SettingsPage(QWidget):
             (self.run_at_startup_chk, "run_at_startup", False),
             (self.start_minimized_chk, "start_minimized", False),
             (self.bypass_chk, "bypass_remapping", False),
+            (self.nexus_audio_sync_chk, "nexus_audio_sync_enabled", True),
         ):
             chk.blockSignals(True)
             chk.setChecked(bool(settings.get(key, default)))
             chk.blockSignals(False)
+
+        audio_url = str(settings.get("nexus_audio_url", DEFAULT_NEXUS_AUDIO_URL))
+        self.nexus_audio_url_edit.blockSignals(True)
+        self.nexus_audio_url_edit.setText(audio_url or DEFAULT_NEXUS_AUDIO_URL)
+        self.nexus_audio_url_edit.blockSignals(False)
 
         lang = str(settings.get("language", "ko"))
         idx = self.lang_combo.findData(lang)
@@ -1001,6 +1046,9 @@ class SettingsPage(QWidget):
         self.run_at_startup_chk.setText(tr(self._lang, "run_at_startup"))
         self.start_minimized_chk.setText(tr(self._lang, "start_minimized"))
         self.bypass_chk.setText(tr(self._lang, "bypass_remapping"))
+        self.nexus_audio_sync_chk.setText(tr(self._lang, "nexus_audio_sync"))
+        self.nexus_audio_url_lbl.setText(tr(self._lang, "nexus_audio_url_label"))
+        self.nexus_audio_send_btn.setText(tr(self._lang, "nexus_audio_send_now"))
         self.path_lbl.setText(tr(self._lang, "config_path"))
         self.open_dir_btn.setText(tr(self._lang, "open_folder"))
         self.backup_config_btn.setText(tr(self._lang, "backup_config"))
